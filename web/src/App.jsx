@@ -37,10 +37,12 @@ const CHAT_NOTE = {
 }
 // The kit's onSend spreads its return into the agent message: adapt the API's { status, body } to
 // { text, ok, error, steps } — an error status renders as a chat error line, never a thrown promise.
-async function chatSend(message) {
+async function chatSend(message, ctx) {
   const res = await api.chat(message)
-  if (res.status === 401 || res.status === 403) return { error: true, text: 'Only the demo user can drive this lab.' }
   if (res.status !== 200) return { error: true, text: res.body?.message || res.body?.error || `The chat failed (HTTP ${res.status}).` }
+  // The hops the chat just ran changed the flow: refresh the captured tokens and the run record,
+  // the same refresh the Hop buttons trigger, so the panels never lag the chat.
+  ctx?.onHopsRan?.()
   return { text: res.body.reply ?? '', ok: res.body.ok, steps: res.body.steps }
 }
 
@@ -249,7 +251,7 @@ export default function App() {
         mode={info?.mode === 'real' ? 'real' : 'mock'}
         starters={CHAT_STARTERS}
         note={CHAT_NOTE}
-        onSend={chatSend}
+        onSend={(message) => chatSend(message, { onHopsRan: () => { refreshCaptured(); setHopTick((n) => n + 1) } })}
       />
 
       <p className="lede">

@@ -164,9 +164,24 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   })
 
   // The chat (rule 31): the conversational front door. Mock runs the SAME flow.runStep hops the Hop
-  // buttons run; Real runs the shared Claude loop with one tool (a walkthrough step) and needs
-  // MERIDIAN_ANTHROPIC_API_KEY (write-only). Mounted before the static catch-all, like every /api route.
-  mountChat(app, { getMode: mode, env: process.env, flow, netguard, runLog, who })
+  // buttons run; Real runs the shared Claude loop with one tool (a walkthrough step through the
+  // same mode-aware runner /api/flow/run uses) and needs MERIDIAN_ANTHROPIC_API_KEY (write-only).
+  // Mounted before the static catch-all, like every /api route.
+  mountChat(app, {
+    getMode: mode,
+    env: process.env,
+    netguard,
+    runLog,
+    who,
+    // The mode-aware runner, exactly what /api/flow/run does (source picked per request).
+    flowRunner: {
+      mock: flow,
+      real: async (step, overrides) => {
+        const result = await realFlow.runStep(step, overrides)
+        return result
+      },
+    },
+  })
 
   // Static hosting: the built web app, with the API routes taking precedence.
   const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist')

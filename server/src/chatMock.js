@@ -71,7 +71,8 @@ export async function mockTurn({ message }, deps = {}) {
     return { result, ok };
   };
 
-  // The walkthrough's preconditions, run exactly as the buttons run them (skippable per ask).
+  // The walkthrough's preconditions, run exactly as the buttons run them (unused since the
+  // unconditional triple below covers every ask; kept only if a future ask needs a fresh state).
   const prime = async () => {
     await runHop('sign-in', {}, 'signed in');
     await runHop('external-agent', {}, 'external agent arrived');
@@ -81,7 +82,7 @@ export async function mockTurn({ message }, deps = {}) {
   try {
     // The walkthrough's preconditions for every ask that goes past the exchange hop: the person
     // signs in, the external agent arrives, the domain token is minted — the same three hops the
-    // page's buttons run, in the same order, on the same flow object.
+    // page's buttons run, in the same order, on the same flow object. Once per ask, never twice.
     await runHop('sign-in', {}, 'signed in');
     await runHop('external-agent', {}, 'external agent arrived');
     await runHop('third-party-exchange', {}, 'domain token minted');
@@ -99,7 +100,6 @@ export async function mockTurn({ message }, deps = {}) {
       };
     }
     if (plan.kind === 'no-actor-token') {
-      await prime();
       const body = { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '{external_subject_token}', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', audience: 'meridian-concierge', scope: 'mp:concierge' };
       const { result } = await runHop('third-party-exchange', { request: { method: 'POST', url: '{issuer}/as/token', headers: { Authorization: '{basic:meridian-concierge}', Accept: 'application/json' }, body } }, 'no-actor-token refusal');
       return {
@@ -147,7 +147,12 @@ export async function mockTurn({ message }, deps = {}) {
     }
 
     // The happy path: the specialist calls the door with its own token.
-    const door = await runHop('mcp-payouts', { body: { door: 'meridian-payouts', token: '{token:payouts}', tool: decision.tool, arguments: {} } }, 'door decided');
+    // The happy path: the specialist calls the door with its own token. An unmatched walkthrough
+    // intent (the router found no rule) never reaches the door with a null tool: answer first.
+    if (!decision.matched) {
+      return { ok: false, reply: `No specialist covers "${intent}": the concierge asks the person to rephrase (its own router's answer, quoted). Try "Show my recent payouts" or "Pay someone $40".`, steps };
+    }
+    const door = await runHop('mcp-payouts', { body: { door: 'meridian-payouts', token: '{token:payouts}', tool: decision.tool ?? 'query_account_payouts', arguments: {} } }, 'door decided');
     const refused = door.result.refused;
     if (refused) {
       return { ok: false, reply: `The door refused the call (HTTP ${refused.status}, ${refused.error}): ${refused.reason}`, steps };
