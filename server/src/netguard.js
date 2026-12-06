@@ -11,6 +11,12 @@ export const LIVE_TIMEOUT_MS = 10_000
 
 export function createNetguard({ mode, liveOrigins = () => [], realFetch = globalThis.fetch, timeoutMs = LIVE_TIMEOUT_MS }) {
   const stats = { realAttempts: 0, refused: 0 }
+  // The Real chat's model host: a grace counter, not a config change. While the count is above
+  // zero the host is treated as live for that turn; Mock chat never calls this, so Mock's
+  // zero-outbound proof is untouched.
+  const grace = new Map()
+  const allowModelHost = (host) => grace.set(host, (grace.get(host) || 0) + 1)
+  const releaseModelHost = (host) => { const n = (grace.get(host) || 1) - 1; if (n <= 0) grace.delete(host); else grace.set(host, n) }
   const refuse = (why) => {
     stats.refused += 1
     throw new NetguardRefused(why)
@@ -25,7 +31,8 @@ export function createNetguard({ mode, liveOrigins = () => [], realFetch = globa
       return refuse('Not a URL')
     }
     const origins = liveOrigins()
-    if (!origins.includes(target.origin)) refuse('Real mode: only the configured PingOne issuer and doors may be called')
+    const onGrace = grace.get(target.origin) > 0 || grace.get(target.hostname) > 0
+    if (!origins.includes(target.origin) && !onGrace) refuse('Real mode: only the configured PingOne issuer and doors may be called')
     if (target.username || target.password) refuse('Outbound URLs must not carry credentials')
     stats.realAttempts += 1
     return realFetch(target.toString(), { ...init, redirect: 'manual', signal: init.signal ?? AbortSignal.timeout(timeoutMs) })
@@ -50,5 +57,5 @@ export function createNetguard({ mode, liveOrigins = () => [], realFetch = globa
     return { ok: checks.every((c) => c.ok), checks }
   }
 
-  return { fetchImpl, selfTest, stats }
+  return { fetchImpl, selfTest, stats, allowModelHost, releaseModelHost }
 }

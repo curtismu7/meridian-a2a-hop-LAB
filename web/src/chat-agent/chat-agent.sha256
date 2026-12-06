@@ -1,0 +1,5 @@
+# vendored byte for byte from curtismu7/AI-DEMO-Standalone shared/chat-agent at 89f0fdbeb70c61cf5b752f1d460ba613e2a2d790
+# server/src/chatAgent.js is vendored too; its pin lives in server/src/chat-agent.sha256 (lab-relative paths).
+fb9ea2938a09bb364eb349bef7f1f632aaec0744268c0b2e6a03f2f25d569ebd  ChatPanel.jsx
+74b5013c91b7eed8717dee72322f1b475e0f5ab8744a81bffc3d349a75bffada  chat-agent.css
+495aa04a91ab0850a380b8da34426d4567a40d80a8d866eb8989ffb97e86dbed  chat-agent.test.jsx

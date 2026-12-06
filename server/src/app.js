@@ -8,6 +8,7 @@ import { createFlow } from './flow/orchestrator.js'
 import { createRealFlow } from './flow/realFlow.js'
 import { shelfInfo } from './shelfLink.js';
 import { createRunLog, observeStep, observeSignIn, buildRunRecord } from './runLog.js'
+import { mountChat } from './chatRoutes.js'
 import { RunObsError } from './runObservability.js'
 import { readersFromEnv } from './runObservabilityReaders.js'
 
@@ -161,6 +162,11 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       res.status(500).json({ error: 'run_observability_failed', message: 'The run record could not be built.' })
     }
   })
+
+  // The chat (rule 31): the conversational front door. Mock runs the SAME flow.runStep hops the Hop
+  // buttons run; Real runs the shared Claude loop with one tool (a walkthrough step) and needs
+  // MERIDIAN_ANTHROPIC_API_KEY (write-only). Mounted before the static catch-all, like every /api route.
+  mountChat(app, { getMode: mode, env: process.env, flow, netguard, runLog, who })
 
   // Static hosting: the built web app, with the API routes taking precedence.
   const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist')

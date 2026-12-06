@@ -18,4 +18,5 @@ export const api = {
   run: (step, overrides) => jfetch('/api/flow/run', { method: 'POST', body: JSON.stringify({ step, overrides }) }),
   runObservability: () => jfetch('/api/run-observability'),
   switchMode: (mode) => jfetch('/api/mode', { method: 'POST', body: JSON.stringify({ mode }) }),
+  chat: (message) => jfetch('/api/chat', { method: 'POST', body: JSON.stringify({ message }) }),
 }

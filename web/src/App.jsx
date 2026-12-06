@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from './api.js'
+import ChatPanel from './chat-agent/ChatPanel.jsx'
 import { getPresenter, setPresenter } from './presenter.js'
 import { fillCast } from './cast.js'
 import { loadDiagram, DIAGRAM_IDS } from './diagrams/index.js'
@@ -19,6 +20,29 @@ import talkMd from "../../docs/talk-track.md?raw";
 
 import fs from 'node:fs'
 const LAB_VERSION = (() => { try { return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version || null; } catch { return null; } })()
+
+// The chat panel's session, shared by the chat-agent kit (rule 31). Starters in the visitor's words;
+// the note says what Mock does here (this lab's Real chat needs the owner's key in the env).
+const CHAT_STARTERS = [
+  'Show my recent payouts',
+  'Pay someone $40',
+  'What if the agent comes from an unregistered platform?',
+  'What if the exchange has no actor token?',
+  'What if the concierge skips the exchange?',
+  'Pay through the wrong door',
+]
+const CHAT_NOTE = {
+  mock: 'SIMULATED agent. No model is called: it reads your message and runs the same hop walkthrough the buttons run — same exchanges, same door — then reports what each hop decided.',
+  real: 'REAL agent. Each message calls the model through the Anthropic API (billed to the key in this lab\'s env); every hop it reports comes from this lab\'s real machinery.',
+}
+// The kit's onSend spreads its return into the agent message: adapt the API's { status, body } to
+// { text, ok, error, steps } — an error status renders as a chat error line, never a thrown promise.
+async function chatSend(message) {
+  const res = await api.chat(message)
+  if (res.status === 401 || res.status === 403) return { error: true, text: 'Only the demo user can drive this lab.' }
+  if (res.status !== 200) return { error: true, text: res.body?.message || res.body?.error || `The chat failed (HTTP ${res.status}).` }
+  return { text: res.body.reply ?? '', ok: res.body.ok, steps: res.body.steps }
+}
 
 // Where this lab's run leaves logs and where they stream (rule 27); the README says the same.
 const RUN_STREAMS = [
@@ -219,6 +243,14 @@ export default function App() {
           {error}
         </div>
       )}
+
+      {/* Rule 31: the chat is the lab's front door — the first thing in main, above the walkthrough. */}
+      <ChatPanel
+        mode={info?.mode === 'real' ? 'real' : 'mock'}
+        starters={CHAT_STARTERS}
+        note={CHAT_NOTE}
+        onSend={chatSend}
+      />
 
       <p className="lede">
         Every hop is a token exchange and a call through a Privilege door. Each form is prefilled from the

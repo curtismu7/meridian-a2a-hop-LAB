@@ -1,0 +1,33 @@
+/* The family's chat panel (Rule 31). Tokens only (rule 30): no literal colours, no purple, light and
+   dark from the vendored standalone-ui.css, usable at 375px. Vendored byte-for-byte: never hand-edit. */
+.chat-agent { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.chat-agent__head { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.chat-agent__title { margin: 0; font-size: 1rem; }
+.chat-agent__chip { display: inline-block; padding: 0.1rem 0.6rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; border: 1px solid var(--border, var(--muted)); color: var(--text); background: var(--surface-2, transparent); }
+.chat-agent__chip--real { border-color: var(--status-ok, var(--accent, var(--muted))); color: var(--status-ok, var(--text)); }
+.chat-agent__note { margin: 0; border: 1px solid var(--border, var(--muted)); border-left: 3px solid var(--muted); border-radius: 8px; padding: 0.4rem 0.6rem; font-size: 0.82rem; color: var(--muted); }
+.chat-agent__note--real { border-left-color: var(--status-ok, var(--accent, var(--muted))); color: var(--text); }
+.chat-agent__keymissing { margin: 0; border: 1px solid var(--danger-text, var(--accent-deep, var(--muted))); border-radius: 8px; padding: 0.4rem 0.6rem; font-size: 0.85rem; color: var(--text); }
+.chat-agent__log { display: flex; flex-direction: column; gap: 0.6rem; max-height: 26rem; overflow-y: auto; padding: 0.25rem 0.1rem; }
+.chat-agent__empty { color: var(--muted); }
+.chat-agent__empty-hint { margin: 0 0 0.4rem; font-size: 0.85rem; }
+.chat-agent__starters { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.chat-agent__starter { border: 1px solid var(--border, var(--muted)); border-radius: 999px; background: var(--control-bg, transparent); color: var(--text); padding: 0.3rem 0.7rem; font-size: 0.82rem; cursor: pointer; }
+.chat-agent__starter:hover { border-color: var(--status-ok, var(--accent, var(--muted))); }
+.chat-agent__starter:disabled { opacity: 0.6; cursor: default; }
+.chat-agent__msg { display: grid; grid-template-columns: 3.4rem 1fr; gap: 0.5rem; align-items: start; }
+.chat-agent__who { font-size: 0.72rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.2rem; }
+.chat-agent__body { min-width: 0; }
+.chat-agent__body p { margin: 0; padding: 0.45rem 0.6rem; border-radius: 10px; border: 1px solid var(--border, var(--muted)); overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-agent__msg--you .chat-agent__body p { background: var(--surface-2, transparent); }
+.chat-agent__msg--agent.chat-agent__error .chat-agent__body p { border-color: var(--danger-text, var(--accent-deep, var(--muted))); }
+.chat-agent__busy { color: var(--muted); }
+.chat-agent__run { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; margin-top: 0.35rem; }
+.chat-agent__runchip { display: inline-block; padding: 0.05rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; border: 1px solid var(--border, var(--muted)); }
+.chat-agent__runchip--ok { color: var(--status-ok, var(--text)); border-color: var(--status-ok, var(--muted)); }
+.chat-agent__runchip--deny { color: var(--danger-text, var(--accent-deep, var(--muted))); border-color: var(--danger-text, var(--accent-deep, var(--muted))); }
+.chat-agent__rundetail { font-size: 0.82rem; color: var(--muted); overflow-wrap: anywhere; }
+.chat-agent__form { display: flex; gap: 0.5rem; }
+.chat-agent__form input { flex: 1; min-width: 0; border: 1px solid var(--border, var(--muted)); border-radius: 8px; background: var(--control-bg, transparent); color: var(--text); padding: 0.45rem 0.6rem; }
+.chat-agent__form input:focus-visible { outline: 2px solid var(--status-ok, var(--accent, var(--muted))); outline-offset: 1px; }
+@media (max-width: 640px) { .chat-agent__msg { grid-template-columns: 1fr; } .chat-agent__log { max-height: 20rem; } }
