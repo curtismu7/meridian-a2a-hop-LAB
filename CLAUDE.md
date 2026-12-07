@@ -1,6 +1,7 @@
 # CLAUDE.md - meridian-a2a-hop-LAB
 
-Node 26 ESM monorepo (server + web workspaces). Port 7720, loopback only. Mock mode is
+Node 26 ESM monorepo (server + web workspaces). PingAir Airlines' payouts desk; a person asks
+its concierge and specialist agents for payouts. Port 7720, loopback only. Mock mode is
 the default and must be fully offline; real mode (PingOne + Privilege) is owner-run.
 
 - Rules source: `~/Development/STANDALONE-RULES.md`. Never import from AI-DEMO2 or other labs.
@@ -32,3 +33,4 @@ the default and must be fully offline; real mode (PingOne + Privilege) is owner-
   `readersFromEnv()` (`RUN_OBS_ES_URL`, `RUN_OBS_ES_READ_APIKEY`); never mount the Docker socket. Never add an event the step did not compute.
 - Zero real outbound calls (Mock) has one named exception: the vendored shared Elasticsearch reader (`runObservabilityReaders.js`) reads a
   loopback `RUN_OBS_ES_URL` with its own fetch, Real mode only, never Mock; it does not go through the netguard (see the netguard comment).
+- `server/src/brand/` and `web/src/brand/` are copied shared brand packages (not lab-written vendored components): copy every file byte for byte from AI-DEMO-Standalone `shared/brand/`; their own pin tests enforce it. Web code imports only its web copy; server code imports only its server copy.

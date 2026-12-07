@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AIRLINE, findRetiredNames } from '../src/brand/airlineBrand.js'
@@ -7,9 +7,15 @@ import { STEPS } from '../src/flow/steps.js'
 import { cast } from '../../web/src/cast.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const files = ['web/src/cast.js', 'web/src/App.jsx', 'web/src/SignInForm.jsx', 'web/src/diagrams/mh-delegation-chain.json', 'web/index.html', 'server/src/flow/steps.js', 'README.md', 'CLAUDE.md', 'customer.config.example.json', 'docs/talk-track.md', 'docs/shelf-entry.json', 'content-pack.json', 'package.json']
+const textExtensions = new Set(['.js', '.jsx', '.mjs', '.css', '.html', '.json', '.md'])
+const scanFiles = (directory) => readdirSync(path.join(ROOT, directory), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile() && textExtensions.has(path.extname(entry.name)))
+  .map((entry) => path.relative(ROOT, path.join(entry.parentPath, entry.name)))
+const files = [...new Set([...scanFiles('web/src'), ...scanFiles('server/src'), 'web/index.html', 'README.md', 'CLAUDE.md', 'customer.config.example.json', 'docs/talk-track.md', 'docs/shelf-entry.json', 'content-pack.json', 'package.json'])]
+  .filter((file) => !['server/src/brand', 'web/src/brand', 'server/src/mcpBackend.js', 'server/src/payoutsData.js', 'server/test/brand.test.js'].some((excluded) => file.startsWith(excluded)))
 const shippedText = files.map((file) => readFileSync(path.join(ROOT, file), 'utf8')).join('\n')
-const oldBrandWord = /(?<![A-Za-z0-9_-])Meridian(?![A-Za-z0-9_-])/g
+// Split so this test's own old-name regex does not count as shipped brand text.
+const oldBrandWord = new RegExp(`(?<![A-Za-z0-9_-])${['Mer', 'idian'].join('')}(?![A-Za-z0-9_-])`, 'g')
 
 describe('PingAir is the only consumer-facing airline brand', () => {
   it('names the airline and its agents from the shared brand file', () => {

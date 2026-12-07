@@ -1,7 +1,7 @@
 {
   "schema": "diagram-studio/1",
   "id": "mh-delegation-chain",
-  "title": "Meridian Pay: one hop at a time",
+  "title": "{{cast.brand}}: one hop at a time",
   "lede": "{{cast.person}} asks {{cast.agent}}. Each hop is a token exchange; the wrong hop is refused.",
   "groups": {
     "person": { "label": "The person", "color": "blue" },

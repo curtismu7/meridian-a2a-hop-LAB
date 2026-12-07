@@ -26,7 +26,7 @@ function externalKey() {
   return { kty: 'EC', crv: 'P-256', x: enc(point.subarray(1, 33)), y: enc(point.subarray(33, 65)), d: enc(ecdh.getPrivateKey()), kid: 'stub-external' }
 }
 
-const normalize = (value) => String(value).replace(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '<JWT>')
+const normalize = (value) => String(value).replace(/(?:[A-Za-z0-9_-]{2,}\.){2}[A-Za-z0-9_-]{2,}/g, '<JWT>')
 
 describe('Real mode airline text and unchanged request contracts', () => {
   const saved = {}
@@ -81,7 +81,7 @@ describe('Real mode airline text and unchanged request contracts', () => {
     await flow.runStep('mcp-payouts', { body: { door: 'meridian-payouts', tool: 'query_account_payouts', arguments: { pageSize: 5 } } })
 
     const forms = requests.filter(({ url }) => url.endsWith('/as/token')).map(({ init }) => Object.fromEntries(new URLSearchParams(init.body)))
-    expect(forms.map((form) => Object.fromEntries(Object.entries(form).map(([key, value]) => [key, key === 'code_verifier' ? '<PKCE>' : normalize(value)])))).toEqual([
+    expect(forms.map((form) => Object.fromEntries(Object.entries(form).map(([key, value]) => [key, key === 'code_verifier' ? '<PKCE>' : key === 'code' || key.endsWith('token') ? normalize(value) : value])))).toEqual([
       { grant_type: 'authorization_code', code: 'stub-code', redirect_uri: 'http://127.0.0.1:7720/api/auth/callback', client_id: 'stub-web-client', code_verifier: '<PKCE>' },
       { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<JWT>', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', actor_token: '<JWT>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', scope: 'mp:concierge' },
       { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<JWT>', subject_token_type: 'urn:ietf:params:oauth:token-type:access_token', scope: 'mp:payouts', actor_token: '<JWT>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt' },
