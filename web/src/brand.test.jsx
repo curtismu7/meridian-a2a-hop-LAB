@@ -6,11 +6,19 @@ import SignInForm from './SignInForm.jsx'
 import diagram from './diagrams/mh-delegation-chain.json'
 import { cast, fillCast } from './cast.js'
 import { LAB_TITLE } from './labTitle.js'
+import builtHtml from '../dist/index.html?raw'
 
 describe('the airline brand renders in both sign-in presentations', () => {
-  it('uses the airline name in the page title and the Real credential form', () => {
+  it('uses the airline name in the page heading', () => {
     render(<App />)
     expect(screen.getByRole('heading', { level: 1, name: LAB_TITLE })).toBeInTheDocument()
+  })
+
+  it('builds the HTML title instead of shipping the Vite placeholder', () => {
+    const page = document.createElement('template')
+    page.innerHTML = builtHtml
+    expect(page.content.querySelector('title')?.textContent).toBe(LAB_TITLE)
+    expect(builtHtml).not.toContain('%LAB_TITLE%')
   })
 
   it('uses the full airline name in the Real credential form', () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createECDH } from 'node:crypto'
+import { createECDH, createPublicKey, verify } from 'node:crypto'
 import { AIRLINE } from '../src/brand/airlineBrand.js'
 import { createRealFlow } from '../src/flow/realFlow.js'
 import { stepById } from '../src/flow/steps.js'
@@ -27,6 +27,18 @@ function externalKey() {
 }
 
 const normalize = (value) => String(value).replace(/(?:[A-Za-z0-9_-]{2,}\.){2}[A-Za-z0-9_-]{2,}/g, '<JWT>')
+const claims = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'))
+
+function signedClaims(jwt, jwk) {
+  const [header, payload, signature, ...extra] = jwt.split('.')
+  expect(extra).toEqual([])
+  expect(JSON.parse(Buffer.from(header, 'base64url').toString('utf8'))).toEqual({ alg: 'ES256', typ: 'JWT', kid: jwk.kid })
+  const publicJwk = { ...jwk }
+  delete publicJwk.d
+  const key = createPublicKey({ key: publicJwk, format: 'jwk' })
+  expect(verify('sha256', Buffer.from(`${header}.${payload}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))).toBe(true)
+  return claims(jwt)
+}
 
 describe('Real mode airline text and unchanged request contracts', () => {
   const saved = {}
@@ -75,7 +87,14 @@ describe('Real mode airline text and unchanged request contracts', () => {
       scope: 'openid mp:concierge', response_mode: 'pi.flow', code_challenge_method: 'S256', login_hint: 'jordan.ellis',
     })
     await flow.signInSubmit({ username: 'jordan.ellis', password: 'stub-password' })
-    await flow.runStep('external-agent')
+    const external = await flow.runStep('external-agent')
+    const jwk = JSON.parse(Buffer.from(process.env.MERIDIAN_EXTERNAL_PRIVATE_JWK_B64, 'base64').toString('utf8'))
+    expect(signedClaims(external.external.subject, jwk)).toMatchObject({
+      sub: 'jordan.ellis', agent_id: 'northbridge-runner-01', aud: 'meridian-api', iss: 'https://agents.northbridge.example',
+    })
+    expect(signedClaims(external.external.actor, jwk)).toMatchObject({
+      sub: 'northbridge-runner-01', agent_id: 'northbridge-runner-01', aud: 'meridian-api', iss: 'https://agents.northbridge.example',
+    })
     await flow.runStep('third-party-exchange')
     await flow.runStep('exchange-payouts')
     await flow.runStep('mcp-payouts', { body: { door: 'meridian-payouts', tool: 'query_account_payouts', arguments: { pageSize: 5 } } })
