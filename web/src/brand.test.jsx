@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { AIRLINE, findRetiredNames } from './brand/airlineBrand.js'
 import App from './App.jsx'
@@ -6,7 +7,11 @@ import SignInForm from './SignInForm.jsx'
 import diagram from './diagrams/mh-delegation-chain.json'
 import { cast, fillCast } from './cast.js'
 import { LAB_TITLE } from './labTitle.js'
-import builtHtml from '../dist/index.html?raw'
+
+vi.mock('vite', () => ({ defineConfig: (config) => config }))
+vi.mock('@vitejs/plugin-react', () => ({ default: () => ({ name: 'test-react' }) }))
+
+const { default: viteConfig } = await import('../vite.config.js')
 
 describe('the airline brand renders in both sign-in presentations', () => {
   it('uses the airline name in the page heading', () => {
@@ -14,11 +19,14 @@ describe('the airline brand renders in both sign-in presentations', () => {
     expect(screen.getByRole('heading', { level: 1, name: LAB_TITLE })).toBeInTheDocument()
   })
 
-  it('builds the HTML title instead of shipping the Vite placeholder', () => {
+  it('substitutes the HTML title instead of shipping the Vite placeholder', async () => {
+    const transform = viteConfig.plugins.find((plugin) => plugin.name === 'lab-title')?.transformIndexHtml
+    const source = readFileSync('index.html', 'utf8')
+    const transformed = await (typeof transform === 'function' ? transform(source) : transform?.handler(source))
     const page = document.createElement('template')
-    page.innerHTML = builtHtml
+    page.innerHTML = transformed
     expect(page.content.querySelector('title')?.textContent).toBe(LAB_TITLE)
-    expect(builtHtml).not.toContain('%LAB_TITLE%')
+    expect(transformed).not.toContain('%LAB_TITLE%')
   })
 
   it('uses the full airline name in the Real credential form', () => {
