@@ -1,0 +1,53 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import Hop from './Hop.jsx'
+
+const step = {
+  id: 'third-party-exchange', n: 3, title: 'Third-party exchange', actors: [], blurb: 'Exchange.',
+  request: { method: 'POST', url: '{issuer}/as/token', headers: {}, body: { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', scope: 'mp:concierge' } },
+  refusals: [{ id: 'actor-token-type-access', label: 'Send access_token type', expected: 'refused by PingOne' }],
+}
+
+describe('Real refusal presentation', () => {
+  it('does not send the unchanged editable request body on a normal Real Send either', () => {
+    const onSend = vi.fn()
+    render(<Hop step={step} onSend={onSend} />)
+    fireEvent.click(screen.getByTestId('send-third-party-exchange'))
+    expect(onSend).toHaveBeenCalledWith(step)
+    expect(onSend.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('sends only a fixed refusal id, never the client-built request body', async () => {
+    const onSend = vi.fn()
+    render(<Hop step={step} onSend={onSend} />)
+    fireEvent.click(screen.getByRole('button', { name: /Try a refusal.*access_token type/ }))
+    expect(onSend).toHaveBeenCalledWith(step, 'actor-token-type-access')
+    expect(onSend.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('says the variant was not refused when the upstream accepted it', () => {
+    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Not refused')
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('PingOne accepted this variant; it was not refused.')
+  })
+
+  it('shows an unknown-issuer mint as armed for the next exchange, not as a refused exchange', () => {
+    const externalStep = { ...step, id: 'external-agent' }
+    render(<Hop step={externalStep} state={{ ok: true, external: {}, response: { next: 'The next Send performs the third-party exchange.' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('next-exchange-external-agent')).toHaveTextContent('Next exchange')
+    expect(screen.getByTestId('result-external-agent')).not.toHaveTextContent('Refused')
+  })
+
+  it('displays one actual numeric upstream status for a refused variant, not an empty badge', () => {
+    render(<Hop step={step} state={{ ok: false, status: 400, refused: true, response: { error: 'upstream_reply' } }} onSend={() => {}} />)
+    expect(screen.getAllByText('400', { selector: '.status' })).toHaveLength(1)
+    expect(document.querySelector('.tabs .status:empty')).not.toBeInTheDocument()
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('upstream_reply')
+  })
+
+  it('keeps the existing object-shaped refusal status used by Mock doors', () => {
+    render(<Hop step={step} state={{ ok: true, refused: { status: 403, reason: 'door denied' } }} onSend={() => {}} />)
+    expect(screen.getByText('403', { selector: '.status' })).toBeInTheDocument()
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('door denied')
+  })
+})

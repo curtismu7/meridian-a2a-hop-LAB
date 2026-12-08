@@ -102,16 +102,19 @@ export function createPingOne({ envId, fetchImpl, externalSigner }) {
   }
 
   // Third-party exchange (MEASURED live): third-party signed JWTs as subject AND actor; actor_token_type must be jwt.
-  async function thirdPartyExchange({ clientId, clientSecret, subjectToken, actorToken, scope }) {
+  async function thirdPartyExchange(params) {
+    const { clientId, clientSecret, subjectToken, actorToken, scope } = params
+    const actorTokenType = Object.hasOwn(params, 'actorTokenType') ? params.actorTokenType : 'urn:ietf:params:oauth:token-type:jwt'
+    const form = {
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: subjectToken,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      scope,
+    }
+    if (actorToken !== undefined) form.actor_token = actorToken
+    if (actorTokenType !== undefined) form.actor_token_type = actorTokenType
     return tokenEndpoint(
-      {
-        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
-        subject_token: subjectToken,
-        subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
-        actor_token: actorToken,
-        actor_token_type: 'urn:ietf:params:oauth:token-type:jwt',
-        scope,
-      },
+      form,
       basic(clientId, clientSecret),
     )
   }
@@ -133,11 +136,11 @@ export function createPingOne({ envId, fetchImpl, externalSigner }) {
   }
 
   // Mint the external platform JWTs (the stub stands in for the real platform; same private key as the trusted issuer's JWKS).
-  async function mintExternalTokens({ agentId = 'northbridge-runner-01', person = 'jordan.ellis', aud }) {
+  async function mintExternalTokens({ agentId = 'northbridge-runner-01', person = 'jordan.ellis', aud, issuer }) {
     if (!externalSigner) throw new Error('no external signer configured')
     return {
-      subject: externalSigner({ sub: person, agent_id: agentId, aud }),
-      actor: externalSigner({ sub: agentId, agent_id: agentId, aud }),
+      subject: externalSigner({ sub: person, agent_id: agentId, aud, iss: issuer }),
+      actor: externalSigner({ sub: agentId, agent_id: agentId, aud, iss: issuer }),
     }
   }
 

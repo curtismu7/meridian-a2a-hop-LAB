@@ -17,8 +17,8 @@ function decode(raw) {
   }
 }
 
-export function createRealFlow({ netguard }) {
-  let pingone = null
+export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
+  let pingone = injectedPingone ?? null
   function getPingOne() {
     if (!pingone) {
       const envId = process.env.MERIDIAN_PINGONE_ENV_ID
@@ -100,6 +100,11 @@ export function createRealFlow({ netguard }) {
     const C = (n) => process.env[`MERIDIAN_${n}_CLIENT_ID`]
     const S = (n) => process.env[`MERIDIAN_${n}_CLIENT_SECRET`]
 
+    // Validate the complete request envelope before any PingOne call, including sign-in.
+    if (!allowedRealOverrides(stepId, overrides)) {
+      return { ok: false, step: stepId, status: 400, response: { error: 'unsupported_real_override', error_description: 'Real mode accepts only the fixed refusal variants; request bodies, URLs, headers, grant types and scopes are built by the server.' } }
+    }
+
     if (stepId === 'sign-in') {
       // pi.flow native sign-in: open the flow and hand the UI its state. The UI collects credentials and
       // calls /api/flow/real/sign-in-submit, then resume+exchange happens server-side.
@@ -114,23 +119,37 @@ export function createRealFlow({ netguard }) {
       return { ok: true, step: stepId, piFlow: { id: opened.flow.id, status: opened.flow.status, _embedded: opened.flow._embedded } }
     }
 
+    // Only these server-built variants are allowed anywhere near PingOne.
+
     if (stepId === 'external-agent') {
-      const { subject, actor } = await getPingOne().mintExternalTokens({ aud: process.env.MERIDIAN_RESOURCE_AUD || 'meridian-api' })
+      const unknownIssuer = overrides.refusal === 'unknown-iss'
+      const { subject, actor } = await getPingOne().mintExternalTokens({ aud: process.env.MERIDIAN_RESOURCE_AUD || 'meridian-api', issuer: unknownIssuer ? 'https://unregistered-issuer.invalid' : undefined })
+      if (unknownIssuer) {
+        // One-shot only: never poison the trusted generation or captured descendants.
+        state.pendingUnknownIssuer = { subject, actor }
+        return { ok: true, step: stepId, external: { subject, actor }, response: { note: 'A separate pair was signed with an unregistered issuer. No PingOne exchange has happened at this minting step.', trustedIssuerRegistered: false, next: 'Open Third-party exchange and Send to use this pair once. PingOne decides whether to refuse that exchange; a following normal Send uses the trusted pair again.' } }
+      }
       state.externalSubjectToken = subject
       state.externalActorToken = actor
       return { ok: true, step: stepId, external: { subject, actor }, response: { note: 'Platform-signed JWTs minted; trusted issuer is registered in PingOne.' } }
     }
 
     if (stepId === 'third-party-exchange') {
+      const variant = overrides.refusal || (state.pendingUnknownIssuer ? 'unknown-iss' : null)
+      const unknownPair = state.pendingUnknownIssuer
+      state.pendingUnknownIssuer = null
+      const { subject, actor } = unknownPair ?? { subject: state.externalSubjectToken, actor: state.externalActorToken }
       const res = await getPingOne().thirdPartyExchange({
         clientId: C('CONCIERGE'),
         clientSecret: S('CONCIERGE'),
-        subjectToken: state.externalSubjectToken,
-        actorToken: state.externalActorToken,
+        subjectToken: subject,
+        actorToken: variant === 'no-actor-token' ? undefined : actor,
+        actorTokenType: variant === 'no-actor-token' ? undefined : variant === 'actor-token-type-access' ? 'urn:ietf:params:oauth:token-type:access_token' : 'urn:ietf:params:oauth:token-type:jwt',
         scope: 'mp:concierge',
       })
-      if (res.json.access_token) capture('Third-party exchange: external agent -> domain token', res.json.access_token)
-      return { ok: res.status < 400, step: stepId, status: res.status, response: res.json }
+      const ok = res.status < 400
+      if (!variant && res.json.access_token) capture('Third-party exchange: external agent -> domain token', res.json.access_token)
+      return { ok, step: stepId, ...(variant ? { variant, refused: !ok, outcome: ok ? 'PingOne accepted this variant; it was not refused.' : 'PingOne returned this refusal for the variant.' } : {}), status: res.status, response: res.json }
     }
 
     if (stepId === 'concierge-decides') {
@@ -247,6 +266,7 @@ export function createRealFlow({ netguard }) {
     state.piFlow = null
     state.externalSubjectToken = null
     state.externalActorToken = null
+    state.pendingUnknownIssuer = null
   }
 
   return { runStep, signInSubmit, reset, get captured() { return captured } }
@@ -255,6 +275,18 @@ export function createRealFlow({ netguard }) {
 // The external signer: real mode signs with the SAME keypair registered as the trusted issuer's JWKS in PingOne
 // (private key from the shared env, base64-encoded JWK).
 import { createPrivateKey, sign } from 'node:crypto'
+
+function allowedRealOverrides(stepId, overrides = {}) {
+  if (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides)) return false
+  const fixed = {
+    'external-agent': ['unknown-iss'],
+    'third-party-exchange': ['actor-token-type-access', 'no-actor-token'],
+  }
+  if (Object.keys(overrides).length === 0) return true
+  if (stepId === 'concierge-decides') return Object.keys(overrides).every((key) => key === 'intent') && typeof overrides.intent === 'string'
+  if (stepId === 'mcp-payouts') return true // Existing Privilege-door inputs are separate from PingOne exchange overrides.
+  return Object.keys(overrides).every((key) => key === 'refusal') && (fixed[stepId] || []).includes(overrides.refusal)
+}
 
 function realExternalSigner() {
   const b64 = process.env.MERIDIAN_EXTERNAL_PRIVATE_JWK_B64
@@ -265,7 +297,8 @@ function realExternalSigner() {
     const b64u = (b) => Buffer.from(b).toString('base64url')
     const header = { alg: 'ES256', typ: 'JWT', kid: jwk.kid }
     const now = Math.floor(Date.now() / 1000)
-    const full = { iss: process.env.MERIDIAN_TRUSTED_ISSUER || 'https://agents.northbridge.example', iat: now, exp: now + 600, ...payload }
+    const { iss, ...claims } = payload
+    const full = { iss: iss || process.env.MERIDIAN_TRUSTED_ISSUER || 'https://agents.northbridge.example', iat: now, exp: now + 600, ...claims }
     const input = `${b64u(JSON.stringify(header))}.${b64u(JSON.stringify(full))}`
     const sig = sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' })
     return `${input}.${b64u(sig)}`

@@ -51,6 +51,18 @@ describe('sign-in', () => {
 })
 
 describe('third-party exchange (external agent)', () => {
+  it('preserves the original ordinary mint and exchange for the named unknown-issuer ID in Mock', async () => {
+    await mintExternal()
+    const mint = await run({ step: 'external-agent', overrides: { refusal: 'unknown-iss' } })
+    expect(mint.body).toMatchObject({ ok: true, status: 200 })
+    const exchange = await run({ step: 'third-party-exchange', overrides: {} })
+    expect(exchange.body).toMatchObject({ ok: true, status: 200 })
+    const cap = await request(app).get('/api/flow/captured')
+    expect(cap.body.tokens).toHaveLength(1)
+    expect(cap.body.tokens[0].decoded.act.sub).toBe('northbridge-runner-01')
+  })
+
+
   it('mints a domain token with act.sub set from the external agent', async () => {
     await signIn()
     const ext = await mintExternal()
@@ -61,6 +73,21 @@ describe('third-party exchange (external agent)', () => {
     expect(tok.decoded.act).toBeDefined()
     expect(tok.decoded.act.sub).toBe('northbridge-runner-01')
     expect(ext.subject).toMatch(/\./)
+  })
+
+  it.each([
+    ['actor-token-type-access', /must be urn:ietf:params:oauth:token-type:jwt/],
+    ['no-actor-token', /actor_token is required/],
+  ])('preserves the UI Mock refusal for named ID %s without capturing a token', async (refusal, description) => {
+    await mintExternal()
+    const normal = await run({ step: 'third-party-exchange', overrides: {} })
+    expect(normal.body.status).toBe(200)
+    const before = await request(app).get('/api/flow/captured')
+    const res = await run({ step: 'third-party-exchange', overrides: { refusal } })
+    expect(res.body.status).toBe(400)
+    expect(res.body.response.error_description).toMatch(description)
+    const after = await request(app).get('/api/flow/captured')
+    expect(after.body).toEqual(before.body)
   })
 
   it('refuses actor_token_type=access_token (measured PingOne behavior)', async () => {

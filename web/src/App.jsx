@@ -125,13 +125,8 @@ export default function App() {
     setError(null)
     const overrides = {}
     if (step.id === 'concierge-decides') overrides.intent = 'Show my recent payouts'
-    if (refusalId === 'actor-token-type-access') {
-      overrides.request = { ...step.request, body: { ...step.request.body, actor_token_type: 'urn:ietf:params:oauth:token-type:access_token' } }
-    } else if (refusalId === 'no-actor-token') {
-      const body = { ...step.request.body }
-      delete body.actor_token
-      delete body.actor_token_type
-      overrides.request = { ...step.request, body }
+    if (['unknown-iss', 'actor-token-type-access', 'no-actor-token'].includes(refusalId)) {
+      overrides.refusal = refusalId
     } else if (refusalId === 'other-specialist-tool') {
       overrides.body = { ...step.request.body, tool: 'take_guest_payment' }
     } else if (refusalId === 'wrong-door') {
@@ -154,7 +149,7 @@ export default function App() {
     setHopTick((n) => n + 1)
     refreshCaptured()
     // Stay on a refused hop so the refusal is read; advance only when the hop went through.
-    const wentThrough = !res.body.refused && (res.body.status === undefined || res.body.status < 400)
+    const wentThrough = !res.body.refused && !res.body.variant && !res.body.response?.next && (res.body.status === undefined || res.body.status < 400)
     const idx = steps.findIndex((s) => s.id === step.id)
     if (wentThrough && idx >= 0 && idx < steps.length - 1) setCurrent(steps[idx + 1].id)
   }

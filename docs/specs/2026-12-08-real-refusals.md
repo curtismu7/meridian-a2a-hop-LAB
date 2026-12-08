@@ -1,0 +1,29 @@
+# Real refusal variants spec
+
+**Status:** draft **Owner:** curtismu7, with live verification by the coordinator
+
+## Goal
+The three issuer/exchange refusal buttons send their intended, server-built variants to PingOne and display its actual redacted reply. The unknown-issuer experiment is one-shot and cannot corrupt the normal chain.
+
+## Acceptance criteria
+1. Stubbed Real tests prove `actor-token-type-access` sends `actor_token_type=urn:ietf:params:oauth:token-type:access_token`, and `no-actor-token` omits both actor fields; both return the stubbed upstream status and response unchanged through the lab API.
+2. Stubbed Real `unknown-iss` signs a separate external pair with a fixed `.invalid` issuer. Minting reports that the next Send performs the exchange; that Send forwards the untrusted pair and consumes the variant. Stored and captured trusted tokens remain unchanged regardless of the reply.
+3. A subsequent normal third-party exchange uses the original trusted tokens; a previously captured token remains byte-identical.
+4. If the upstream stub accepts a variant, the UI says it was not refused and never claims the expected refusal succeeded. The HTTP response's numeric status is displayed directly.
+5. Mock behavior remains unchanged: all three variants pass named IDs. Its orchestrator translates the two third-party IDs into the original request mutations server-side, so they keep their original 400 refusals and unchanged captured-token state; the unknown-issuer ID retains its original ordinary behavior. Integration and App tests cover those requests and outcomes.
+6. Targeted regression tests fail on `origin/main`; after the fix, a fresh `npm ci && npm test`, Docker image build, and isolated Mock container health/info check pass.
+
+## Unhappy paths
+- Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.
+- A one-shot unknown-issuer variant is consumed even if the exchange returns an error or an unexpected success.
+- A variant cannot capture or store a returned token as the normal run's token.
+- No test contacts a real tenant, live gateway, or port 7720.
+
+## Out of scope
+Console-view work, host allow-list work, other refusal variants, live tenant verification, and any Mock behavioral change.
+
+## Protected / must not break
+The normal trusted issuer pair, sign-in and captured-token state, existing redaction, trace/observability behavior, and subsequent normal Sends.
+
+## Verification plan
+Run failing-first stubbed Real and UI tests, then the full isolated test suite. Build an OrbStack image and run only a newly created Mock container on a free loopback port; check `/api/health`, `/api/info`, and the refusal UI in a real browser with stubbed Real APIs. Independently review the saved exact diff. The coordinator alone performs the live PingOne check; there is no merge approval.

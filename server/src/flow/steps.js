@@ -35,7 +35,7 @@ export const STEPS = [
       {
         id: 'unknown-iss',
         label: 'Trust an issuer that was never registered',
-        expected: 'refused: unknown issuer (no trusted-issuer row for it)',
+        expected: 'at Third-party exchange: refused by the authorization server if no trusted-issuer row matches',
       },
     ],
   },
@@ -64,12 +64,12 @@ export const STEPS = [
       {
         id: 'actor-token-type-access',
         label: "Send actor_token_type=access_token",
-        expected: "refused: must be urn:ietf:params:oauth:token-type:jwt for a third-party actor token",
+        expected: "refused by the authorization server: a third-party actor token must use the jwt type",
       },
       {
         id: 'no-actor-token',
         label: 'Omit the actor_token',
-        expected: 'refused: actor_token is required for a third-party exchange',
+        expected: 'refused by the authorization server if a third-party exchange requires actor_token',
       },
     ],
   },
