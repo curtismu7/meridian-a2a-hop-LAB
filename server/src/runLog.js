@@ -126,7 +126,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
         const status = result.refused?.status
         out.push({ ...base, layer: 'gateway', outcome: 'refused', product: 'lab mock Privilege door',
           line: `door layer=gateway check=${decisions.indexOf(failed) + 1} status=${lineValue(status, 4)}`,
-          message: result.variant === 'skip-concierge' ? "The Mock lab's own claim check refused the actor-less token: required act.sub is missing. No real Privilege gateway was called" : result.variant ? `The Mock lab's simulated local ${result.variantCheck === 'claim' ? 'claim' : 'policy'} check refused ${result.variant} (HTTP ${status}, ${text(result.refused?.error, 60)}); no real Privilege gateway answered` : `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
+          message: result.variant === 'skip-concierge' ? "The Mock lab's own claim check refused the actor-less token: required act.sub is missing. No real Privilege gateway was called" : result.variant ? `The Mock lab's simulated local claim check refused ${result.variant} (HTTP ${status}, ${text(result.refused?.error, 60)}); no real Privilege gateway answered` : `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
           detail: { check: failed.id, status, error: result.refused?.error, checksPassed: passed } })
       } else if (decisions.length) {
         out.push({ ...base, layer: 'gateway', outcome: 'allowed', product: 'lab mock Privilege door',

@@ -163,7 +163,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       if (!explicit) state.pendingUnknownIssuer = null
       const { subject, actor } = unknownPair ?? { subject: state.externalSubjectToken, actor: state.externalActorToken }
       if (typeof subject !== 'string' || !subject || (variant !== 'no-actor-token' && (typeof actor !== 'string' || !actor))) {
-        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
+        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown', outcome: 'Could not test this exchange: mint external-agent tokens first.' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
       }
       const now = Math.floor(Date.now() / 1000)
       const expired = (raw) => {
@@ -233,13 +233,14 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       if (generation === skipConciergeGeneration && variant === 'skip-concierge' && accepted && typeof reply.access_token === 'string' && reply.access_token) {
         state.skipConciergeToken = reply.access_token
       }
+      const evidence = accepted && variant === 'skip-concierge' ? noActorEvidence(reply.access_token) : {}
       const outcome = accepted && variant === 'skip-concierge'
         ? 'PingOne accepted the actor-less exchange as expected. The delegated-access check is at the next door Send, which uses this token once; the normal delegation chain is unchanged.'
         : accepted ? 'PingOne accepted this variant; it was not refused.'
         : refused ? 'PingOne refused this OAuth token-exchange request.'
           : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
             : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
-      return { ok: variant ? accepted : res.status < 400, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome } : {}), status: res.status, response: reply, request: res.request }
+      return { ok: variant ? accepted : res.status < 400, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome, ...evidence } : {}), status: res.status, response: reply, request: res.request }
     }
 
     if (stepId === 'mcp-payouts') {

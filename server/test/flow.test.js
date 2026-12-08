@@ -60,12 +60,25 @@ describe('third-party exchange (external agent)', () => {
     })
   })
 
-  it('describes acceptance and missing actor attribution for the no-actor experiment', async () => {
+  it('uses mode-neutral no-actor and claim-check guidance for both Real and Mock', async () => {
     const res = await steps()
     expect(res.body.steps.find((step) => step.id === 'third-party-exchange').refusals.map(({ expected }) => expected)).toEqual([
       'refused: Provided token type must be urn:ietf:params:oauth:token-type:jwt',
-      'accepted: the mock PingOne simulation issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
+      'accepted: the authorization server issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
     ])
+    const tool = res.body.steps.find((step) => step.id === 'mcp-payouts').refusals.find(({ id }) => id === 'other-specialist-tool')
+    expect(tool.expected).toMatch(/lab’s own claim check/)
+    expect(tool.expected).not.toMatch(/policy check/)
+  })
+
+  it.each(['actor-token-type-access', 'no-actor-token'])('requires minted external tokens before the %s experiment', async (refusal) => {
+    const res = await run({ step: 'third-party-exchange', overrides: { refusal } })
+    expect(res.body).toMatchObject({ ok: false, status: 400, variant: refusal, variantOutcome: 'unknown', response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } })
+    expect(res.body.outcome).toMatch(/mock simulation could not test.*mint external-agent tokens first/i)
+    expect(res.body.refused).toBe(false)
+    const record = await request(app).get('/api/run-observability')
+    expect(record.status).toBe(204)
+    expect((await request(app).get('/api/flow/captured')).body.tokens).toEqual([])
   })
 
   it('arms unknown-iss for one next exchange, returns the measured refusal, then restores the trusted pair', async () => {
@@ -372,7 +385,7 @@ describe('specialist exchange + MCP door', () => {
     expect(exchange.body).toMatchObject({ ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', refused: false, variantClaims: { sub: 'jordan', aud: 'meridian-payouts-rs', scope: 'mp:payouts' }, actClaimPresent: false })
     expect(exchange.body.request.body.subject_token).toBe(before.body.tokens[0].raw)
     expect(exchange.body.request.body).not.toHaveProperty('actor_token')
-    expect(exchange.body.request.body.actor_token_type).toBe('urn:ietf:params:oauth:token-type:jwt')
+    expect(exchange.body.request.body).not.toHaveProperty('actor_token_type')
     expect(exchange.body.variantClaims).not.toHaveProperty('act')
     expect(exchange.body.outcome).toMatch(/mock PingOne simulation accepted.*as expected/i)
     expect((await request(app).get('/api/flow/captured')).body).toEqual(before.body)
@@ -414,7 +427,7 @@ describe('specialist exchange + MCP door', () => {
     const accepted = await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
     expect(accepted.request.body.subject_token).toBe(person)
     expect(accepted.request.body).not.toHaveProperty('actor_token')
-    expect(accepted.request.body.actor_token_type).toBe('urn:ietf:params:oauth:token-type:jwt')
+    expect(accepted.request.body).not.toHaveProperty('actor_token_type')
     expect(issued).toHaveLength(1)
     await flow.runStep('mcp-payouts')
     await flow.runStep('mcp-payouts')
@@ -471,13 +484,13 @@ describe('specialist exchange + MCP door', () => {
     expect(res.body.outcome).toMatch(/mock simulation could not test/i)
   })
 
-  it('attributes other-specialist-tool to the mock lab policy check, not a real Privilege gateway', async () => {
+  it('attributes other-specialist-tool to the mock lab claim check, not a real Privilege gateway', async () => {
     await fullFlowToDoor()
     const res = await run({ step: 'mcp-payouts', overrides: { body: { door: 'meridian-payouts', token: '{token:payouts}', tool: 'take_guest_payment', arguments: {} } } })
-    expect(res.body).toMatchObject({ variant: 'other-specialist-tool', variantOutcome: 'refused', variantChecker: 'lab', variantCheck: 'policy', refused: { status: 403, error: 'tool_not_allowed' } })
-    expect(res.body.outcome).toMatch(/Mock lab.*simulated.*policy check/i)
+    expect(res.body).toMatchObject({ variant: 'other-specialist-tool', variantOutcome: 'refused', variantChecker: 'lab', variantCheck: 'claim', refused: { status: 403, error: 'tool_not_allowed' } })
+    expect(res.body.outcome).toMatch(/Mock lab.*simulated.*claim check/i)
     expect(res.body.outcome).not.toMatch(/Privilege (gateway )?(refused|replied)/i)
-    expect(res.body.refused.reason).toMatch(/Mock lab.*simulated local policy check/i)
+    expect(res.body.refused.reason).toMatch(/Mock lab.*simulated local claim check/i)
     expect(res.body.refused.reason).not.toMatch(/Privilege refuses/i)
   })
 
@@ -502,7 +515,7 @@ describe('specialist exchange + MCP door', () => {
 })
 
 describe('experiment run observability attribution', () => {
-  it('distinguishes the other-tool policy refusal from the wrong-door claim refusal', async () => {
+  it('uses the same claim-check attribution for other-tool and wrong-door refusals', async () => {
     await signIn()
     await mintExternal()
     await run({ step: 'third-party-exchange' })
@@ -511,7 +524,7 @@ describe('experiment run observability attribution', () => {
     const record = await request(app).get('/api/run-observability')
     const tool = record.body.rows.filter((row) => row.layer === 'gateway').at(-1)
     expect(tool).toMatchObject({ origin: 'simulated', outcome: 'refused' })
-    expect(tool.message).toMatch(/policy check refused other-specialist-tool/)
+    expect(tool.message).toMatch(/claim check refused other-specialist-tool/)
     await run({ step: 'mcp-payouts', overrides: { body: { door: 'meridian-payments', token: '{token:payouts}', tool: 'query_account_payouts', arguments: {} } } })
     const next = await request(app).get('/api/run-observability')
     const door = next.body.rows.filter((row) => row.layer === 'gateway').at(-1)

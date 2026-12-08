@@ -69,7 +69,7 @@ export const STEPS = [
       {
         id: 'no-actor-token',
         label: 'Omit the actor_token',
-        expected: 'accepted: the mock PingOne simulation issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
+        expected: 'accepted: the authorization server issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
       },
     ],
   },
@@ -137,7 +137,7 @@ export const STEPS = [
       {
         id: 'other-specialist-tool',
         label: "Another specialist's tool (take_guest_payment)",
-        expected: 'refused by the lab’s own policy check: the policy lists only this specialist\'s tools (test H-5)',
+        expected: 'refused by the lab’s own claim check: this door’s claim check lists only this specialist\'s tools (test H-5)',
       },
       {
         id: 'wrong-door',

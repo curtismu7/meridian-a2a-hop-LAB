@@ -62,6 +62,26 @@ describe('Real refusal presentation', () => {
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
   })
 
+  it.each([
+    ['no-actor-token', 'third-party-exchange'],
+    ['skip-concierge', 'exchange-payouts'],
+  ])('renders Real accepted %s claims without exposing its raw token: %s', (variant, id) => {
+    const raw = 'raw-accepted-stub-not-rendered-as-text'
+    render(<Hop step={{ ...step, id }} state={{ ok: true, status: 200, variant, variantOutcome: 'accepted', variantClaims: { sub: 'jordan.ellis' }, response: { access_token: raw } }} onSend={() => {}} />)
+    const pane = screen.getByTestId(`result-${id}`)
+    expect(pane).toHaveTextContent('jordan.ellis')
+    expect(pane).not.toHaveTextContent(raw)
+    expect(pane).not.toHaveTextContent('accepted reply did not contain decodable claims')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId(`result-${id}`)).toHaveTextContent('jordan.ellis')
+    expect(screen.getByTestId(`result-${id}`)).not.toHaveTextContent(raw)
+  })
+
+  it('says explicitly when a Real accepted skip-concierge claim set cannot be decoded', () => {
+    render(<Hop step={{ ...step, id: 'exchange-payouts' }} state={{ ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', actClaimPresent: undefined, response: { access_token: 'undecodable' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('result-exchange-payouts')).toHaveTextContent('accepted reply did not contain decodable claims')
+  })
+
   it('attributes the actor-less door refusal to the lab claim check, not PingOne', () => {
     const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
     render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', outcome: "The lab's own claim check refused the actor-less token: required act.sub is missing.", refused: { status: 401, error: 'missing_act_sub' } }} onSend={() => {}} />)
@@ -121,7 +141,7 @@ describe('Real refusal presentation', () => {
   })
 
   it.each([
-    ['other-specialist-tool', 'policy'],
+    ['other-specialist-tool', 'claim'],
     ['wrong-door', 'claim'],
   ])('labels a simulated %s refusal as the mock lab %s check', (variant, check) => {
     const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }

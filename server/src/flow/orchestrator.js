@@ -162,6 +162,9 @@ export function createFlow() {
       return { ok: res.status < 400, step: stepId, status: res.status, response: res.json, request: req, external: { subject: state.externalSubjectToken, actor: state.externalActorToken } }
     }
 
+    if (stepId === 'third-party-exchange' && ['actor-token-type-access', 'no-actor-token'].includes(overrides.refusal) && (!state.externalSubjectToken || !state.externalActorToken)) {
+      return { ok: false, step: stepId, status: 400, refused: false, variant: overrides.refusal, variantOutcome: 'unknown', outcome: 'The mock simulation could not test this exchange: mint external-agent tokens first.', response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
+    }
     if (stepId === 'third-party-exchange' && overrides.refusal === 'actor-token-type-access') {
       const request = resolvePlaceholders({ ...step.request, ...overrides.request }, { ...ctx(), tokens: state.tokens ?? {} })
       request.body = { ...request.body, actor_token_type: 'urn:ietf:params:oauth:token-type:access_token' }
@@ -183,7 +186,7 @@ export function createFlow() {
         return { ok: true, step: stepId, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantCheck: 'claim', variantClaims: decode(heldToken), outcome: "The Mock lab's own claim check refused the actor-less token as expected: act.sub is missing. No real Privilege gateway was called; the one-shot token is consumed.", refused, gatewayTrace: [mockDoorExchange(exchange(401, refused, check))] }
       }
       if (detail.refusal) {
-        const variantCheck = variant === 'wrong-door' || variant === 'skip-concierge' ? 'claim' : 'policy'
+        const variantCheck = 'claim'
         const refused = variant ? { ...detail.refusal, reason: `The Mock lab's simulated local ${variantCheck} check refused this call: ${detail.refusal.reason.replace(/^Privilege refuses: /, '')}. No real Privilege gateway answered.` } : detail.refusal
         return { ok: true, step: stepId, ...(variant ? { variant, variantOutcome: 'refused', variantChecker: 'lab', variantCheck, outcome: `The Mock lab's simulated local ${variantCheck} check refused this call (${detail.refusal.error}). No real Privilege gateway answered.` } : {}), refused, gatewayTrace: [mockDoorExchange(exchange(refused.status, refused))] }
       }
@@ -202,8 +205,9 @@ export function createFlow() {
       if (!person) return { ok: false, step: stepId, status: 400, variant: 'skip-concierge', variantOutcome: 'unknown', outcome: 'The mock simulation could not test skip concierge: sign in first.', response: { error: 'no_person_token', error_description: 'Sign in first so the mock simulation can exchange the person token without a concierge actor.' } }
       const access_token = await issuer.issueAccessToken({ sub: decode(person)?.sub, client_id: 'meridian-payouts', aud: 'meridian-payouts-rs', scope: 'mp:payouts' })
       if (generation === skipConciergeGeneration) state.skipConciergeToken = access_token
-      const { actor_token: _omitted, ...actorlessBody } = step.request.body
-      actorlessBody.actor_token_type = 'urn:ietf:params:oauth:token-type:jwt'
+      const actorlessBody = { ...step.request.body }
+      delete actorlessBody.actor_token
+      delete actorlessBody.actor_token_type
       const request = resolvePlaceholders({ ...step.request, body: actorlessBody }, { ...ctx(), tokens: state.tokens })
       return { ok: true, step: stepId, status: 200, refused: false, variant: 'skip-concierge', variantOutcome: 'accepted', outcome: 'The mock PingOne simulation accepted the actor-less exchange as expected. The next door Send uses its actor-less token once; the normal delegation chain is unchanged.', response: { access_token: '[Mock experiment token redacted from reply and logs]', token_type: 'Bearer', expires_in: 300, issued_token_type: 'urn:ietf:params:oauth:token-type:access_token' }, request, ...noActorEvidence(access_token) }
     }
