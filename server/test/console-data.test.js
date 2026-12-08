@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import { createApp } from '../src/app.js'
-import { buildConsoleData } from '../src/consoleData.js'
+import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
 import { CONSOLE_PRESETS } from '../src/consoleActions.js'
 import { createRunLog, observeStep, doorReplyOutcome } from '../src/runLog.js'
 const STEP_IDS = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts', 'delegation-chain']
@@ -157,8 +157,8 @@ describe('Console data: current Mock run', () => {
         'actor-token-type-access': /access_token is refused/,
         'no-actor-token': /actor_token is required/,
         'skip-concierge': /act\.sub/,
-        'other-specialist-tool': /only this specialist's tools/,
-        'wrong-door': /aud/,
+        'other-specialist-tool': /^The door refused the requested tool/,
+        'wrong-door': /^The door refused the token because its scope is not valid for this specialist door/,
       }[action.id]) })
     }
   })
@@ -243,13 +243,39 @@ describe('Console data boundary cases', () => {
     expect(data.trace[0].detail.request).toBeUndefined()
   })
 
+  it('1: exposes only typed, bounded token claims and never deep-copies nested values', () => {
+    const secrets = 'a-secret-that-must-not-cross-the-claim-boundary'
+    const [token] = consoleTokens([{ label: 'Sign in', raw: secrets, decoded: {
+      sub: { value: secrets },
+      act: { sub: 'meridian-concierge', client_id: 'concierge-client', jwk: { d: secrets }, nested: secrets },
+      aud: ['meridian-payouts-rs', 42, { value: secrets }],
+      scope: `openid ${secrets}`,
+      agent_id: { value: secrets },
+      client_id: ['not-a-string', secrets],
+      iss: `https://issuer.example/env/as?secret=${secrets}#${secrets}`,
+      exp: 1234567890, iat: '1234567890', nbf: Infinity,
+      nonce: secrets, sid: secrets, jti: secrets, azp: secrets,
+    }, changed: ['act', 'nonce', 'jti'] }], 'real')
+    expect(token.claims).toEqual({
+      act: { sub: 'meridian-concierge', client_id: 'concierge-client' },
+      aud: ['meridian-payouts-rs'],
+      scope: `openid ${secrets}`,
+      iss: 'https://issuer.example/env/as',
+      exp: 1234567890,
+    })
+    expect(token.changed).toEqual(['act'])
+    expect(JSON.stringify(token)).not.toContain('jwk')
+    expect(Object.values(token.claims).filter((value) => typeof value === 'string').every((value) => value.length <= 500)).toBe(true)
+    expect(consoleTokens([{ label: 'Sign in', decoded: { sub: 'x'.repeat(201), scope: 's'.repeat(501), agent_id: 'agent-1' } }], 'real')[0].claims).toEqual({ sub: 'x'.repeat(200), scope: 's'.repeat(500), agent_id: 'agent-1' })
+  })
+
   it('keeps Real pi.flow opening as awaiting-input and an HTTP-200 JSON-RPC error as refused', () => {
     const data = buildConsoleData({
       source: 'real', workspaceId: 'default',
       steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }, { id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }],
       runs: [
         { id: 'step-1', source: 'real', stepId: 'sign-in', result: { ok: true, step: 'sign-in', piFlow: { id: 'flow-stub', status: 'USERNAME_PASSWORD_REQUIRED' } } },
-        { id: 'step-2', source: 'real', stepId: 'mcp-payouts', result: { ok: true, step: 'mcp-payouts', status: 200, response: { jsonrpc: '2.0', error: { message: 'Stub policy refusal' } }, gatewayTrace: [{ status: 200 }] } },
+        { id: 'step-2', source: 'real', stepId: 'mcp-payouts', result: { ok: true, step: 'mcp-payouts', status: 200, response: { jsonrpc: '2.0', error: { message: 'Stub policy refusal' } }, gatewayTrace: [{ status: 200, trace: { source: 'real' } }] } },
       ],
     })
     expect(data.hops.find((hop) => hop.id === 'sign-in').status).toBe('awaiting-input')
@@ -378,6 +404,39 @@ describe('Console data boundary cases', () => {
     }
   })
 
+  it('6: Mock never exposes the removed stale-state branch while Real still renews descendants', async () => {
+    for (let n = 0; n < 2; n++) {
+      expect((await run({ step: 'external-agent' })).body.renewsChain).toBeUndefined()
+      await run({ step: 'sign-in' })
+    }
+    // Restoring the old sign-in stale marker makes this public Mock route fail.
+    expect((await run({ step: 'third-party-exchange' })).body.status).toBe(200)
+    const { createRealFlow } = await import('../src/flow/realFlow.js')
+    let exchange
+    const realFlow = createRealFlow({ pingone: {
+      openFlow: async () => ({ status: 200, flow: { id: 'flow-stub' }, cookies: [], codeVerifier: 'stub' }),
+      submitFlow: async () => ({ status: 200, flow: { status: 'COMPLETED' }, cookies: [] }),
+      resumeFlow: async () => ({ status: 200, code: 'stub' }),
+      exchangeCode: async () => ({ status: 200, json: { access_token: RAW } }),
+      mintExternalTokens: async () => ({ subject: RAW, actor: RAW }),
+      thirdPartyExchange: async () => ({ status: 200, json: { access_token: RAW } }),
+      specialistExchange: async (parameters) => { exchange = parameters; return { status: 200, json: { access_token: RAW } } },
+    }, netguard: {} })
+    await realFlow.runStep('sign-in')
+    await realFlow.signInSubmit({ username: 'stub', password: 'stub' })
+    await realFlow.runStep('external-agent')
+    await realFlow.runStep('exchange-payouts')
+    expect(exchange.actorToken).toBe(RAW)
+    await realFlow.runStep('sign-in')
+    await realFlow.signInSubmit({ username: 'stub', password: 'stub' })
+    expect((await realFlow.runStep('exchange-payouts')).response.error).toBe('stale_run')
+    expect((await realFlow.runStep('mcp-payouts')).response.error).toBe('stale_run')
+    await realFlow.runStep('external-agent')
+    const renewed = await realFlow.runStep('exchange-payouts')
+    expect(renewed.status).toBe(200)
+    expect(exchange.actorToken).toBe(RAW)
+  })
+
   it('6-7: distinguishes a lab pre-check, local fallback and actual gateway call', () => {
     const runs = [
       { id: 'pre', source: 'real', stepId: 'mcp-payouts', result: { ok: true, step: 'mcp-payouts', refused: { status: 401, error: 'missing_act_sub', reason: 'untrusted refusal prose' }, traceNote: 'untrusted note' } },
@@ -388,10 +447,48 @@ describe('Console data boundary cases', () => {
     expect(data.hops[0].detail).toMatchObject({ gatewayContacted: true, resultSource: 'gateway' })
     expect(data.trace[0]).toMatchObject({ status: 'refused', detail: { gatewayContacted: false, resultSource: 'lab-pre-check' } })
     expect(data.trace[0].detail.note).toMatch(/before anything was sent|nothing.*gateway/i)
+    expect(data.trace[0].reason).toMatch(/^This lab's claim check/)
+    expect(data.trace[0].reason).not.toMatch(/Privilege (?:requires|refuses)/)
     expect(data.trace[1]).toMatchObject({ status: 'completed', detail: { gatewayContacted: false, resultSource: 'local-backends' } })
     expect(data.trace[1].detail.note).toMatch(/local backends.*nothing was sent/i)
     expect(data.trace[2]).toMatchObject({ status: 'completed', detail: { gatewayContacted: true, resultSource: 'gateway' } })
     expect(JSON.stringify(data)).not.toMatch(/untrusted|never-projected/)
+  })
+
+  it.each(['stale_run', 'no_payouts_token'])('3: labels %s as a local token guard, not a backend fallback or door reply', (error) => {
+    const result = { ok: false, step: 'mcp-payouts', status: 400, response: { error, error_description: 'No door URL-free upstream text.' } }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'step-1', source: 'real', stepId: 'mcp-payouts', result }] })
+    expect(data.hops[0].status).toBe('refused')
+    expect(data.hops[0].reason).toMatch(/lab stopped this call before contacting a door/i)
+    expect(data.hops[0]).toMatchObject({ detail: { gatewayContacted: false, resultSource: 'lab-guard' } })
+    expect(data.hops[0].detail.note).not.toMatch(/No door URL|local backends/)
+    expect(data.trace[0].detail).toEqual(data.hops[0].detail)
+  })
+
+  it.each([
+    ['unreachable', null, 502, {}, 'unclear', false],
+    ['valid result', 200, 200, { jsonrpc: '2.0', result: { content: [] } }, 'completed', true],
+    ['unreadable 200', 200, 200, {}, 'unclear', true],
+    ['null error is success', 200, 200, { jsonrpc: '2.0', error: null, result: {} }, 'completed', true],
+    ['JSON-RPC error', 200, 200, { jsonrpc: '2.0', error: { message: 'not-projected' } }, 'refused', true],
+    ['tool error', 200, 200, { jsonrpc: '2.0', result: { isError: true } }, 'refused', true],
+    ['201', 201, 201, { result: {} }, 'unclear', true],
+    ['202', 202, 202, { result: {} }, 'unclear', true],
+    ['204', 204, 204, null, 'unclear', true],
+    ['302', 302, 302, {}, 'unclear', true],
+    ['401', 401, 401, {}, 'refused', true],
+    ['403', 403, 403, {}, 'refused', true],
+    ['429', 429, 429, {}, 'unclear', true],
+    ['500', 500, 500, {}, 'unclear', true],
+  ])('4: Real %s hop status is the run-log door outcome', (_name, exchangeStatus, status, response, expected, contacted) => {
+    const gatewayTrace = [{ status: exchangeStatus, trace: { source: 'real', response: exchangeStatus === null ? null : { status: exchangeStatus } } }]
+    const result = { ok: status < 400, step: 'mcp-payouts', status, response, gatewayTrace }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'step-1', source: 'real', stepId: 'mcp-payouts', result }] })
+    const observation = observeStep({ source: 'real', stepId: 'mcp-payouts', result })[0]
+    expect(data.hops[0].status).toBe({ allowed: 'completed', refused: 'refused', info: 'unclear' }[observation.outcome])
+    expect(data.hops[0].status).toBe(expected)
+    expect(data.hops[0].detail.gatewayContacted).toBe(contacted)
+    expect(doorReplyOutcome(exchangeStatus, response)).toBe(observation.outcome)
   })
 
   it('8: marks HTTP-200 SSE and unreadable Real replies unclear, agreeing with the door observer', () => {
@@ -585,6 +682,12 @@ describe('Console data: same adapter over stubbed Real steps', () => {
       expect(res.body.pending, preset.id).toBe(false)
       expect(res.body.executed, preset.id).toContain(preset.run.step)
       if (preset.category === 'refusal-cases') expect(res.body.data.hops.find((hop) => hop.id === preset.run.step).status, preset.id).toBe('refused')
+      if (preset.id === 'wrong-door') {
+        const hop = res.body.data.hops.find((hop) => hop.id === 'mcp-payouts')
+        expect(hop.reason).toBe("This lab's claim check refuses the token: its scope is not valid for the selected specialist door.")
+        expect(hop.reason).not.toContain('meridian-payouts-rs')
+        expect(hop.detail).toMatchObject({ gatewayContacted: false, resultSource: 'lab-pre-check' })
+      }
     }
     const unknown = await request(app).post('/api/console-data/run').send({ presetId: 'unknown-iss' })
     expect(unknown.status).toBe(404)

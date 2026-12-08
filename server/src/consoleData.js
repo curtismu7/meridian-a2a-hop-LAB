@@ -3,6 +3,7 @@
 // the existing Details token display keeps its educational raw-token behavior.
 import { stepById } from './flow/steps.js'
 import { consolePromptCategories } from './consoleActions.js'
+import { doorReplyOutcome } from './runLog.js'
 
 export const PROMPT_CATEGORIES = consolePromptCategories('mock').filter((category) => category.id === 'concierge-intents')
 
@@ -10,25 +11,36 @@ export const REFUSAL_PROMPTS = consolePromptCategories('mock')[1].prompts
 
 const JWT = /eyJ[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{0,4096}/g
 const boundedText = (value, max = 500) => typeof value === 'string' ? value.replace(JWT, '<redacted-jwt>').replace(/(?:Basic|Bearer|DPoP)\s+[A-Za-z0-9._~+/=-]{1,8192}/gi, '<redacted-credential>').replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, max) : null
-const secretKey = /(?:token|secret|password|assertion|cookie|authorization|api.?key|private.?key|code.?verifier|client.?assertion)/i
-const claimKey = /^(?:sub|act|aud|scope|client_id|iss|exp|iat|nbf|jti|agent_id|azp|sid|nonce)$/
+const claimKey = /^(?:sub|act|aud|scope|client_id|iss|exp|iat|nbf|agent_id)$/
 
-// Deep copy only inert, bounded JSON. Signature-like fields and credential-bearing containers never cross the boundary.
-function safeJson(value, key = '', depth = 0) {
-  if (depth > 8 || value === undefined || typeof value === 'function' || typeof value === 'symbol') return undefined
-  if (secretKey.test(key)) return '<redacted>'
-  if (value === null || typeof value === 'boolean') return value
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'string') return boundedText(value, 2000)
-  if (Array.isArray(value)) return value.slice(0, 100).map((item) => safeJson(item, '', depth + 1)).filter((item) => item !== undefined)
-  if (typeof value === 'object') {
-    const out = {}
-    for (const [childKey, childValue] of Object.entries(value).slice(0, 100)) {
-      if (childKey === '__proto__' || childKey === 'constructor' || childKey === 'prototype') continue
-      const safe = safeJson(childValue, childKey, depth + 1)
-      if (safe !== undefined) out[childKey] = secretKey.test(childKey) ? '<redacted>' : safe
+// A typed allow-list, not a deep copy. Values and keys which happen to contain
+// credentials or secrets never get a chance to cross this token boundary.
+function claimString(value, max = 200) {
+  return typeof value === 'string' ? value.slice(0, max) : undefined
+}
+function issuerClaim(value) {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}${url.pathname}`.slice(0, 200) : undefined
+  } catch { return undefined }
+}
+function claimValue(key, value) {
+  if (key === 'aud') {
+    const audiences = (Array.isArray(value) ? value : [value]).map((item) => claimString(item)).filter((item) => item !== undefined).slice(0, 20)
+    if (!audiences.length) return undefined
+    return Array.isArray(value) ? audiences : audiences[0]
+  }
+  if (key === 'sub' || key === 'client_id' || key === 'agent_id' || key === 'scope') return claimString(value, key === 'scope' ? 500 : 200)
+  if (key === 'iss') return issuerClaim(value)
+  if (['exp', 'iat', 'nbf'].includes(key)) return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  if (key === 'act' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const actor = {}
+    for (const name of ['sub', 'client_id']) {
+      const item = claimString(value[name])
+      if (item !== undefined) actor[name] = item
     }
-    return out
+    return Object.keys(actor).length ? actor : undefined
   }
   return undefined
 }
@@ -45,7 +57,7 @@ export function consoleTokens(captured, source) {
     const claims = {}
     for (const [key, value] of Object.entries(token?.decoded ?? {})) {
       if (claimKey.test(key)) {
-        const safe = safeJson(value, key)
+        const safe = claimValue(key, value)
         if (safe !== undefined) claims[key] = safe
       }
     }
@@ -64,11 +76,17 @@ export function consoleTokens(captured, source) {
 }
 
 const LOCAL_PRECHECK = 'This lab\'s own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here.'
+const LOCAL_GUARD = 'The lab stopped this call before contacting a door: its required token is missing or belongs to an earlier run.'
 const LOCAL_BACKENDS = 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.'
 const REASONS = {
-  missing_act_sub: 'Privilege requires act.sub on this door; a person token cannot be used.',
-  tool_not_allowed: 'Privilege refuses: the policy lists only this specialist\'s tools, and the requested tool is not one.',
-  insufficient_scope: 'Privilege refuses: the token is not scoped for this specialist door (required aud meridian-payouts-rs).',
+  missing_act_sub: 'This lab\'s claim check refuses a person token here: the selected door requires act.sub.',
+  tool_not_allowed: 'This lab\'s claim check refuses the requested tool: it is not in the selected specialist policy.',
+  insufficient_scope: 'This lab\'s claim check refuses the token: its scope is not valid for the selected specialist door.',
+  not_scoped_for_specialist: 'This lab\'s claim check refuses the token: it was issued to a different client for this door.',
+  door_missing_act_sub: 'The door requires act.sub; a person token cannot be used for this tool call.',
+  door_tool_not_allowed: 'The door refused the requested tool because it is not in this specialist\'s policy.',
+  door_insufficient_scope: 'The door refused the token because its scope is not valid for this specialist door.',
+  door_not_scoped_for_specialist: 'The door refused the token because it was issued to a different client for this door.',
   unknown_issuer: 'Unknown issuer: no trusted-issuer row is registered for this token.',
   invalid_grant: 'The authorization server refused this exchange; the issuer, grant or subject token was not accepted.',
   invalid_actor_token_type: 'The actor_token_type access_token is refused; a third-party actor token must be JWT.',
@@ -81,13 +99,17 @@ const REASONS = {
 
 // Console is a deliberately narrow projection, not a sanitized copy of an upstream
 // body. Only this adapter writes strings or nested objects into the public feed.
+function isLocalGuard(result) {
+  return ['stale_run', 'no_payouts_token'].includes(result?.response?.error ?? result?.error)
+}
+
 function refusalReason(result) {
   const code = result?.refused?.error ?? result?.response?.error ?? result?.error
   if (code === 'invalid_request' && typeof result?.response?.error_description === 'string') {
     if (result.response.error_description.includes('access_token is refused')) return REASONS.invalid_actor_token_type
     if (result.response.error_description.includes('actor_token is required')) return 'The actor_token is required for a third-party exchange.'
   }
-  if (typeof code === 'string' && REASONS[code]) return REASONS[code]
+  if (typeof code === 'string' && REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]) return REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]
   if (result?.step === 'sign-in') return `Sign-in was refused (HTTP ${Number.isInteger(result.status) ? result.status : 'unknown'}).`
   if (result?.step === 'third-party-exchange' || result?.step === 'exchange-payouts') {
     return `The token exchange was refused (HTTP ${Number.isInteger(result.status) ? result.status : 'unknown'}).`
@@ -98,24 +120,27 @@ function refusalReason(result) {
 
 export function consoleOutcome(result) {
   if (result?.piFlow || result?.needsMore) return 'awaiting-input'
-  const mcp = result?.step === 'mcp-payouts'
-  if (result?.refused || result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return 'refused'
-  if (mcp && result?.gatewayTrace?.length) {
+  if (result?.step === 'mcp-payouts' && (result.trace?.source === 'real' || result.gatewayTrace?.[0]?.trace?.source === 'real')) {
     const exchange = result.gatewayTrace[0]
-    if (exchange?.trace?.response === null || exchange?.status === null) return 'unclear'
-    if (exchange?.status === 200) {
-      if (result.response?.error !== undefined || result.response?.result?.isError === true) return 'refused'
-      if (exchange.trace?.source === 'real' && (!result.response || typeof result.response !== 'object' || result.response.result === undefined)) return 'unclear'
-    }
+    if (!exchange || exchange.trace?.response === null || exchange?.status === null || typeof exchange?.status !== 'number') return 'unclear'
+    return { allowed: 'completed', refused: 'refused', info: 'unclear' }[doorReplyOutcome(exchange.status, result.response)]
   }
+  if (result?.refused || result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return 'refused'
   return 'completed'
 }
 
 export function consoleReason(result) {
   const outcome = consoleOutcome(result)
-  if (outcome === 'refused') return result?.step === 'mcp-payouts' && Array.isArray(result.gatewayTrace) && result.status === 200
-    ? 'The door returned an error for this tool call.' : refusalReason(result)
-  if (outcome === 'unclear') return result?.ok === false ? 'The call to the door did not complete.' : 'The door replied HTTP 200, but its response was not a readable JSON-RPC tool result.'
+  if (outcome === 'refused') {
+    if (isLocalGuard(result)) return LOCAL_GUARD
+    const exchange = result?.step === 'mcp-payouts' && result.gatewayTrace?.[0]
+    if (exchange?.trace?.source === 'real') return exchange.status === 200 ? 'The door returned an error for this tool call.' : 'The door refused this tool call.'
+    return refusalReason(result)
+  }
+  if (outcome === 'unclear') {
+    if (result?.gatewayTrace?.[0] && (result.gatewayTrace[0].trace?.response === null || typeof result.gatewayTrace[0].status !== 'number')) return 'The call to the door did not complete, so there is no reply to show.'
+    return 'The door reply was not a readable, successful JSON-RPC tool result.'
+  }
   return null
 }
 
@@ -159,9 +184,10 @@ export function consoleDetail(result) {
   }
   if (Array.isArray(result?.gatewayTrace)) detail.gatewayTrace = result.gatewayTrace.slice(0, 10).map(safeTrace)
   if (result?.step === 'mcp-payouts') {
-    detail.gatewayContacted = Array.isArray(result.gatewayTrace) && result.gatewayTrace.length > 0
-    detail.resultSource = detail.gatewayContacted ? 'gateway' : result.refused ? 'lab-pre-check' : 'local-backends'
-    if (!detail.gatewayContacted) detail.note = result.refused ? LOCAL_PRECHECK : LOCAL_BACKENDS
+    const exchange = Array.isArray(result.gatewayTrace) ? result.gatewayTrace[0] : null
+    detail.gatewayContacted = Boolean(exchange && typeof exchange.status === 'number' && exchange.trace?.response !== null)
+    detail.resultSource = detail.gatewayContacted ? 'gateway' : result.refused ? 'lab-pre-check' : isLocalGuard(result) ? 'lab-guard' : exchange ? 'door-unreachable' : result.result ? 'local-backends' : 'lab-guard'
+    if (!detail.gatewayContacted) detail.note = { 'lab-pre-check': LOCAL_PRECHECK, 'lab-guard': LOCAL_GUARD, 'door-unreachable': REASONS.door_unreachable, 'local-backends': LOCAL_BACKENDS }[detail.resultSource]
   }
   return detail
 }

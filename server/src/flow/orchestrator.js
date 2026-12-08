@@ -116,19 +116,12 @@ export function createFlow() {
     if (stepId === 'external-agent') {
       // The external agent presents its platform-signed JWTs: mint them (stub for the real platform's key)
       // and stash them so the next hop's placeholders {external_subject_token}/{external_actor_token} resolve.
-      const renewsChain = state.staleTokens
-      const person = state.tokens?.person
-      if (!state.externalSubjectToken || renewsChain) await mintExternalTokens()
-      if (state.staleTokens) {
-        state.staleTokens = false
-        state.tokens = { person }
-      }
+      if (!state.externalSubjectToken) await mintExternalTokens()
       const req = resolvePlaceholders({ ...step.request, ...overrides.request }, ctx())
       const res = await sendJson(req)
-      return { ok: res.status < 400, step: stepId, renewsChain, status: res.status, response: res.json, request: req, external: { subject: state.externalSubjectToken, actor: state.externalActorToken } }
+      return { ok: res.status < 400, step: stepId, status: res.status, response: res.json, request: req, external: { subject: state.externalSubjectToken, actor: state.externalActorToken } }
     }
 
-    if (state.staleTokens) return { ok: false, step: stepId, status: 400, response: { error: 'stale_run', error_description: 'A new sign-in started. Repeat the previous hops before using its downstream tokens.' } }
     if (stepId === 'mcp-payouts') {
       const body = resolvePlaceholders(overrides.body ?? step.request.body, { ...ctx(), tokens: state.tokens ?? {} })
       const detail = doors.checkDoorDetailed(body.door, body.token, body.tool)
@@ -150,8 +143,7 @@ export function createFlow() {
 
     if (res.status === 200 && res.json?.access_token) {
       // A repeated Mock sign-in keeps the still-valid external exchange inputs.
-      // The next explicit third-party exchange starts the new descendant chain.
-      if (stepId === 'third-party-exchange') state.staleTokens = false
+      // The next explicit third-party exchange captures the new descendant token.
       const tokenKey = stepId === 'sign-in' ? 'person' : stepId === 'third-party-exchange' ? 'concierge' : 'payouts'
       state.tokens = { ...(state.tokens ?? {}), [tokenKey]: res.json.access_token }
       capture(step.title, res.json.access_token)
