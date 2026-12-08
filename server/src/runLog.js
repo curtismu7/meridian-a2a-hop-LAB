@@ -121,11 +121,24 @@ export function doorReplyOutcome(status, body) {
   return body.result && body.result.isError === true ? 'refused' : 'allowed'
 }
 
-// who: { sub, actor } read from the newest captured token (a decoded claim set, never the token). Returns the events to record.
+// who: { sub, actor } read from the newest captured token (a decoded claim set, never the token). An accepted variant is not captured;
+// its row instead uses the claims from that reply's own token, never a previous hop's identity.
+function claimsOf(raw) {
+  try {
+    return JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString('utf8'))
+  } catch {
+    return null
+  }
+}
+
 export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
-  const actor = who.actor || who.sub || 'unknown'
-  const base = { source, actor, sub: who.sub }
+  const variantClaims = result?.variantOutcome === 'accepted' ? claimsOf(result.response?.access_token) : null
+  const subject = variantClaims?.sub ?? who.sub
+  // When this token has no act claim there is no actor: never inherit one from the previous hop.
+  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : who.actor
+  const actor = variantClaims && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
+  const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
 
   if (stepId === 'sign-in' && source === 'mock' && typeof result.status === 'number') {
@@ -137,15 +150,19 @@ export function observeStep({ source, stepId, result, who = {} }) {
       detail: { status: result.status } })
   }
 
-  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'stale_run'].includes(result.response?.error)) {
-    const ok = result.status < 400
-    const upstreamError = result.status === 408 || result.status === 429 || result.status >= 500
-    const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : 'concierge to the payouts specialist'
+  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'stale_run', 'missing_external_tokens', 'expired_external_tokens', 'unsupported_real_override'].includes(result.response?.error)) {
+    const variantOutcome = source === 'real' ? result.variantOutcome : null
+    const upstreamError = result.status === 408 || result.status === 429 || result.status >= 500 || (source === 'real' && ['exchange_unreachable', 'signin_unreachable'].includes(result.response?.error))
+    const ok = variantOutcome ? variantOutcome === 'accepted' : result.status < 400
+    const outcome = upstreamError ? 'info' : variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : ok ? 'allowed' : 'refused'
+    const skipped = result.variant === 'skip-concierge'
+    const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : skipped ? 'person to the payouts specialist, skipping the concierge actor' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
-    out.push({ ...base, layer: 'agent', outcome: ok ? 'allowed' : upstreamError ? 'info' : 'refused', level: result.status >= 500 ? 'WARN' : undefined, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
+    const issued = skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
+    out.push({ ...base, layer: 'agent', outcome, level: result.status >= 500 ? 'WARN' : undefined, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
-      message: ok ? `Exchange ${what}: issued, acting for ${text(who.sub, 60)}` : upstreamError ? `Exchange ${what} failed upstream: HTTP ${result.status}. No refusal was reported` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
-      detail: { step: stepId, status: result.status, ...err.detail } })
+      message: outcome === 'info' ? `Exchange ${what} failed upstream: ${err.text || `HTTP ${result.status}`}. No reported permit or refusal` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
   }
 
   if (stepId === 'mcp-payouts') {
@@ -180,22 +197,25 @@ export function observeStep({ source, stepId, result, who = {} }) {
         }
       }
     } else {
+      // The actor-less claim set belongs to this one door call only; it is not appended to the normal captured chain.
+      const doorClaims = result.variant === 'skip-concierge' ? result.variantClaims : null
+      const eventBase = result.variant === 'skip-concierge' ? { ...base, sub: doorClaims ? doorClaims.sub ?? 'unknown' : 'unknown', actor: doorClaims?.act?.client_id || doorClaims?.act?.sub || 'unknown' } : base
       const ex = result.gatewayTrace?.[0]
       if (ex && typeof ex.status === 'number') {
         const outcome = doorReplyOutcome(ex.status, result.response)
         const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : outcome === 'info' ? '. No reported permit or refusal' : ''
-        out.push({ ...base, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
+        out.push({ ...eventBase, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
           line: `door layer=gateway reply status=${lineValue(ex.status, 4)}`,
-          message: `The door replied HTTP ${ex.status}${why}. This is the reply the lab received, not a gateway log line`,
+          message: `The Privilege gateway replied HTTP ${ex.status}${why} to the ${result.variant === 'skip-concierge' ? 'actor-less token call' : 'door call'}. This is the reply the lab received, not a gateway log line`,
           detail: { status: ex.status } })
       } else if (ex) {
-        out.push({ ...base, layer: 'gateway', outcome: 'info', level: 'WARN', result: 'no-reply', product: 'Privilege door reply',
+        out.push({ ...eventBase, layer: 'gateway', outcome: 'info', level: 'WARN', result: 'no-reply', product: 'Privilege door reply',
           line: 'door layer=gateway reply=none',
-          message: 'The call to the door did not complete, so there is no reply to show',
+          message: `The call to the Privilege gateway did not complete${result.variant === 'skip-concierge' ? ' with the actor-less token' : ''}, so there is no reply to show`,
           detail: {} })
       } else if (result.traceNote) {
         // The lab's own claim check, or the local-backends fallback: nothing reached the gateway, so no layer owns this decision.
-        out.push({ ...base, layer: null, outcome: result.refused ? 'refused' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
+        out.push({ ...eventBase, layer: null, outcome: result.refused ? 'refused' : result.variantOutcome === 'unknown' ? 'info' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
       }
     }
   }
@@ -206,7 +226,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
 export function observeSignIn({ source, outcome, who = {} }) {
   if (source !== 'real') return []
   const ok = outcome?.ok === true
-  const upstreamError = outcome?.status === 408 || outcome?.status === 429 || outcome?.status >= 500
+  const upstreamError = outcome?.status === 408 || outcome?.status === 429 || outcome?.status >= 500 || outcome?.response?.error === 'signin_unreachable'
   return [{ source, sub: who.sub, actor: who.sub || 'unknown', layer: 'person', outcome: ok ? 'allowed' : upstreamError ? 'info' : 'refused', level: outcome?.status >= 500 ? 'WARN' : undefined, product: 'PingOne sign-in reply',
     line: `sign-in layer=person status=${lineValue(outcome?.status ?? 'none', 4)}`,
     message: ok ? 'PingOne accepted the sign-in and the code exchange answered with a token. This is a reply the lab received, not an audit entry' : `PingOne did not complete the sign-in (HTTP ${outcome?.status ?? 'unknown'})`,

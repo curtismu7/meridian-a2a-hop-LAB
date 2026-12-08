@@ -138,7 +138,17 @@ export function createFlow() {
       return { ok: true, step: stepId, refused, gatewayTrace: [mockDoorExchange(exchange(403, refused, extra))] }
     }
 
-    const req = resolvePlaceholders({ ...step.request, ...overrides.request }, { ...ctx(), tokens: state.tokens ?? {} })
+    const request = { ...step.request, ...overrides.request }
+    if (stepId === 'third-party-exchange' && ['actor-token-type-access', 'no-actor-token'].includes(overrides.refusal)) {
+      // The browser sends named experiments; preserve the original Mock mutations without client-built requests.
+      request.body = { ...request.body }
+      if (overrides.refusal === 'actor-token-type-access') request.body.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
+      else {
+        delete request.body.actor_token
+        delete request.body.actor_token_type
+      }
+    }
+    const req = resolvePlaceholders(request, { ...ctx(), tokens: state.tokens ?? {} })
     const res = await sendJson(req)
 
     if (res.status === 200 && res.json?.access_token) {

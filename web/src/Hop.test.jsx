@@ -1,0 +1,103 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import Hop from './Hop.jsx'
+
+const step = {
+  id: 'third-party-exchange', n: 3, title: 'Third-party exchange', actors: [], blurb: 'Exchange.',
+  request: { method: 'POST', url: '{issuer}/as/token', headers: {}, body: { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', scope: 'mp:concierge' } },
+  refusals: [{ id: 'actor-token-type-access', label: 'Send access_token type', expected: 'refused by PingOne' }],
+}
+
+describe('Real refusal presentation', () => {
+  it('does not send the unchanged editable request body on a normal Real Send either', () => {
+    const onSend = vi.fn()
+    render(<Hop step={step} onSend={onSend} />)
+    fireEvent.click(screen.getByTestId('send-third-party-exchange'))
+    expect(onSend).toHaveBeenCalledWith(step)
+    expect(onSend.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('sends only a fixed refusal id, never the client-built request body', async () => {
+    const onSend = vi.fn()
+    render(<Hop step={step} onSend={onSend} />)
+    fireEvent.click(screen.getByRole('button', { name: /Try a refusal.*access_token type/ }))
+    expect(onSend).toHaveBeenCalledWith(step, 'actor-token-type-access')
+    expect(onSend.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('says the variant was not refused when the upstream accepted it', () => {
+    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, variantOutcome: 'accepted', outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Not refused')
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('PingOne accepted this variant; it was not refused.')
+  })
+
+  it('shows an unknown-issuer mint as armed for the next exchange, not as a refused exchange', () => {
+    const externalStep = { ...step, id: 'external-agent' }
+    render(<Hop step={externalStep} state={{ ok: true, external: {}, response: { next: 'The next Send performs the third-party exchange.' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('next-exchange-external-agent')).toHaveTextContent('Next exchange')
+    expect(screen.getByTestId('result-external-agent')).not.toHaveTextContent('Refused')
+  })
+
+  it('displays one actual numeric upstream status for a refused variant, not an empty badge', () => {
+    render(<Hop step={step} state={{ ok: false, status: 400, refused: true, variant: 'actor-token-type-access', variantOutcome: 'refused', response: { error: 'upstream_reply' } }} onSend={() => {}} />)
+    expect(screen.getAllByText('400', { selector: '.status' })).toHaveLength(1)
+    expect(document.querySelector('.tabs .status:empty')).not.toBeInTheDocument()
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('upstream_reply')
+  })
+
+  it.each([
+    ['Refused by PingOne', 'refused', 'PingOne refused this OAuth token-exchange request.'],
+    ['Not refused', 'accepted', 'PingOne accepted this variant; it was not refused.'],
+    ['Could not test', 'unknown', 'HTTP 503 does not establish whether PingOne refused this variant.'],
+  ])('uses the explicit %s outcome rather than inferring it from prose', (label, variantOutcome, outcome) => {
+    render(<Hop step={step} state={{ ok: false, status: 503, variantOutcome, outcome, response: { error: 'temporarily_unavailable' }, variant: 'actor-token-type-access' }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(label)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
+  })
+
+  it('attributes the actor-less door refusal to the lab claim check, not PingOne', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', outcome: "The lab's own claim check refused the actor-less token: required act.sub is missing.", refused: { status: 401, error: 'missing_act_sub' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent("Refused by the lab's own claim check:")
+    expect(screen.queryByTestId('variant-outcome-mcp-payouts')).not.toHaveTextContent('Refused by PingOne')
+    expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('missing_act_sub')
+  })
+
+  it('reports an indeterminate no-door local outcome as Could not test, not a lab refusal', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'unknown', variantChecker: 'lab', outcome: 'No Privilege gateway door is configured. The local backend answered, but that does not establish whether the gateway would allow the actor-less token.', result: { status: 200, payouts: [] } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Could not test the Privilege gateway:')
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).not.toHaveTextContent("Refused by the lab's own claim check")
+  })
+
+  it('attributes an actor-less door refusal to the Privilege gateway when it replied', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: false, status: 401, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'gateway', outcome: 'The Privilege gateway refused the actor-less token.', response: { error: 'invalid_token' }, gatewayTrace: [{ status: 401, trace: { source: 'real', request: { method: 'POST', url: 'https://door-stub.example/mcp', headers: {}, body: {} }, response: { status: 401, headers: {}, body: {} }, decisions: [] } }] }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Refused by the Privilege gateway:')
+  })
+
+  it('says plainly when the Privilege gateway allows the actor-less token', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'allowed', variantChecker: 'gateway', outcome: 'The Privilege gateway allowed the actor-less token.', response: { result: { rows: [] } }, gatewayTrace: [{ status: 200, trace: { source: 'real', request: { method: 'POST', url: 'https://door-stub.example/mcp', headers: {}, body: {} }, response: { status: 200, headers: {}, body: {} }, decisions: [] } }] }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Allowed by the Privilege gateway:')
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).not.toHaveTextContent('Not refused')
+  })
+
+  it('shows no new top-level status badge for an ordinary Mock exchange', () => {
+    render(<Hop step={step} state={{ ok: false, status: 400, response: { error: 'invalid_request', error_description: 'actual mock refusal' } }} onSend={() => {}} />)
+    expect(screen.queryByText('400', { selector: '.status' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('variant-outcome-third-party-exchange')).not.toBeInTheDocument()
+  })
+
+  it('shows no new top-level status badge for an ordinary Mock external-agent hop', () => {
+    const externalStep = { ...step, id: 'external-agent' }
+    render(<Hop step={externalStep} state={{ ok: true, status: 200, response: { keys: [] } }} onSend={() => {}} />)
+    expect(screen.queryByText('200', { selector: '.status' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the existing object-shaped refusal status used by Mock doors', () => {
+    render(<Hop step={step} state={{ ok: true, refused: { status: 403, reason: 'door denied' } }} onSend={() => {}} />)
+    expect(screen.getByText('403', { selector: '.status' })).toBeInTheDocument()
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('door denied')
+  })
+})

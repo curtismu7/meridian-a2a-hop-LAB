@@ -159,6 +159,81 @@ function recordRealRun() {
   step('mcp-payouts', { status: 200, gatewayTrace: [{ status: 403, trace: { source: 'real' } }] })
 }
 
+describe('Real variant replies in run observability', () => {
+  it.each([
+    ['accepted', 'allowed', 200],
+    ['refused', 'refused', 400],
+    ['unknown', 'info', 503],
+  ])('maps variantOutcome %s to %s, like the page label', (variantOutcome, outcome, status) => {
+    // An upstream 5xx must stay unclear; it cannot be relabelled accepted or
+    // refused by an incompatible synthetic variant outcome.
+    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status, variant: 'actor-token-type-access', variantOutcome, response: { error: 'temporarily_unavailable' } } })
+    expect(event).toMatchObject({ layer: 'agent', outcome, product: 'PingOne token endpoint' })
+  })
+
+  it.each(['missing_external_tokens', 'expired_external_tokens'])('does not credit a local %s preflight to PingOne', (error) => {
+    expect(observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status: 400, variantOutcome: 'unknown', variant: 'no-actor-token', response: { error } } })).toEqual([])
+  })
+
+  it.each(['unsupported_real_override', 'no_person_token'])('does not credit a local %s preflight to PingOne', (error) => {
+    expect(observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: false, status: 400, variantOutcome: 'unknown', variant: 'skip-concierge', response: { error } } })).toEqual([])
+  })
+
+  it.each(['third-party-exchange', 'exchange-payouts'])('records an ordinary %s transport failure as info, not refused', (stepId) => {
+    const [event] = observeStep({ source: 'real', stepId, result: { ok: false, status: 502, response: { error: 'exchange_unreachable' } } })
+    expect(event).toMatchObject({ outcome: 'info', product: 'PingOne token endpoint' })
+  })
+
+  it('uses an accepted variant token claims instead of stale captured-token identity', () => {
+    const claims = { sub: 'variant-subject', act: { sub: 'variant-actor' } }
+    const token = `stub.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.stub`
+    const [event] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: token } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ outcome: 'allowed', sub: 'variant-subject', actor: 'variant-actor', detail: { user: 'variant-subject', agent: 'variant-actor' } })
+    expect(event.message).toContain('variant-subject')
+    expect(event.message).not.toContain('previous-subject')
+
+    const nullActor = `stub.${Buffer.from(JSON.stringify({ sub: 'new-person', act: { sub: null } })).toString('base64url')}.stub`
+    const [skipEvent] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: nullActor } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(skipEvent).toMatchObject({ sub: 'new-person', actor: 'unknown', detail: { user: 'new-person' } })
+    expect(skipEvent.detail).not.toHaveProperty('agent')
+  })
+
+  it('records no stale actor and names the skipped concierge when an accepted token omits act entirely', () => {
+    const token = `stub.${Buffer.from(JSON.stringify({ sub: 'new-person' })).toString('base64url')}.stub`
+    const [event] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: token } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ sub: 'new-person', actor: 'unknown' })
+    expect(event.message).toMatch(/skip(?:ping|ped)? the concierge/i)
+    expect(event).not.toHaveProperty('detail.agent')
+    expect(event.detail.user).toBe('new-person')
+    expect(event.message).not.toContain('previous-actor')
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+  })
+
+  it.each([
+    ['refused', 401, { error: 'invalid_token' }],
+    ['allowed', 200, { result: { rows: [] } }],
+  ])('attributes a one-shot actor-less door %s to the Privilege gateway with its own claims, not the previous actor', (outcome, status, response) => {
+    const variantClaims = { sub: 'actor-less-person' }
+    const [event] = observeStep({ source: 'real', stepId: 'mcp-payouts', result: { ok: outcome === 'allowed', variant: 'skip-concierge', variantOutcome: outcome, variantChecker: 'gateway', variantClaims, status, response, gatewayTrace: [{ status, trace: { decisions: [] } }] }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ layer: 'gateway', product: 'Privilege door reply', outcome, sub: 'actor-less-person', actor: 'unknown' })
+    expect(event.message).toContain('Privilege gateway')
+    expect(event.message).toContain('actor-less')
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+  })
+
+  it('records the lab claim-check refusal of the held actor-less token as local, not a gateway reply', () => {
+    const [event] = observeStep({ source: 'real', stepId: 'mcp-payouts', result: { variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantClaims: { sub: 'actor-less-person' }, refused: { status: 401, error: 'missing_act_sub' }, traceNote: "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway." }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ layer: null, outcome: 'refused', product: 'lab', sub: 'actor-less-person', actor: 'unknown' })
+    expect(event.message).toContain("lab's own claim check")
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+  })
+
+  it('records a sign-in transport failure as info, not refused', () => {
+    const [event] = observeSignIn({ source: 'real', outcome: { ok: false, status: 502, response: { error: 'signin_unreachable' } }, who: {} })
+    expect(event).toMatchObject({ outcome: 'info', product: 'PingOne sign-in reply' })
+  })
+})
+
 describe('Real: replies the lab received, plus lines read from Elasticsearch', () => {
   let es
   afterEach(() => { es?.close(); es = undefined })
