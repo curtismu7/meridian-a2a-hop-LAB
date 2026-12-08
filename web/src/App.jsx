@@ -138,20 +138,13 @@ export default function App() {
     setError(null)
     const overrides = {}
     if (step.id === 'concierge-decides') overrides.intent = 'Show my recent payouts'
-    if (refusalId === 'actor-token-type-access') {
-      overrides.request = { ...step.request, body: { ...step.request.body, actor_token_type: 'urn:ietf:params:oauth:token-type:access_token' } }
-    } else if (refusalId === 'no-actor-token') {
-      const body = { ...step.request.body }
-      delete body.actor_token
-      delete body.actor_token_type
-      overrides.request = { ...step.request, body }
+    if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge'].includes(refusalId)) {
+      // The server builds the fixed fault from captured state; the browser never supplies exchange fields.
+      overrides.refusal = refusalId
     } else if (refusalId === 'other-specialist-tool') {
       overrides.body = { ...step.request.body, tool: 'take_guest_payment' }
     } else if (refusalId === 'wrong-door') {
       overrides.body = { ...step.request.body, door: 'meridian-payments' }
-    } else if (refusalId === 'skip-concierge') {
-      // Present the person's own token at the payouts door (never exchanged): 401 required act.sub.
-      overrides.body = { ...step.request.body, token: '{token:person}' }
     }
     const res = await api.run(step.id, overrides)
     if (res.status !== 200) {
@@ -167,7 +160,7 @@ export default function App() {
     setHopTick((n) => n + 1)
     refreshCaptured()
     // Stay on a refused hop so the refusal is read; advance only when the hop went through.
-    const wentThrough = !res.body.refused && (res.body.status === undefined || res.body.status < 400)
+    const wentThrough = !res.body.refused && !res.body.variant && !res.body.response?.next && (res.body.status === undefined || res.body.status < 400)
     const idx = steps.findIndex((s) => s.id === step.id)
     if (wentThrough && idx >= 0 && idx < steps.length - 1) setCurrent(steps[idx + 1].id)
   }
@@ -271,7 +264,7 @@ export default function App() {
                   refreshCaptured()
                   setCurrent('external-agent')
                 } else {
-                  setError(body.flow?.message || body.error || 'Sign-in failed')
+                  setError(body.response?.error_description || body.flow?.message || body.error || 'Sign-in failed')
                 }
               }}
             />
