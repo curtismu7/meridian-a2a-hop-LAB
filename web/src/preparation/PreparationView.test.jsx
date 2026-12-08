@@ -12,9 +12,9 @@ const empty = { source: 'mock', runId: 'g1', hops: [{ id: 'delegation-chain', n:
 const completed = { ...empty, trace: [{ id: 's1', hopId: 'sign-in', status: 'completed', detail: { status: 200 } }] }
 const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {} : { journalIds: result.executed || [] }), ...overrides })
 
-beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear() })
+beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/') })
 
-describe('Agent + Evidence preparation', () => {
+describe('Console first preparation', () => {
   it('selecting fills, Send posts the fixed preset, and unknown text posts nothing', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
@@ -42,14 +42,18 @@ describe('Agent + Evidence preparation', () => {
     expect(screen.getByTestId('composer-input')).toHaveValue('Invent a payout')
   })
 
-  it('uses the fixed preset handler from Console shortcuts and reveals one Decision in both views', async () => {
+  it('Console shortcuts only fill the composer, reveal one shared Decision in both views, and never send until Send', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     expect(await screen.findByTestId('console-prompt-recent-payouts')).toBeInTheDocument()
+    const agentNode = screen.getByTestId('agent-column')
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.change(screen.getByRole('combobox', { name: 'Category' }), { target: { value: 'Existing refusal cases' } })
     fireEvent.click(await screen.findByTestId('console-prompt-unknown-iss'))
+    expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
+    expect(api.runConsolePreset).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledWith('unknown-iss'))
     expect(api.runConsolePreset).toHaveBeenCalledOnce()
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
@@ -57,6 +61,9 @@ describe('Agent + Evidence preparation', () => {
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(screen.getByTestId('agent-column')).toBe(agentNode)
+    expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
+    expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     for (const name of ['sequence', 'reel', 'topology', 'tokens', 'flow']) expect(screen.getByTestId(`evtab-${name}`)).toBeInTheDocument()
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     expect(api.runConsolePreset).toHaveBeenCalledOnce()

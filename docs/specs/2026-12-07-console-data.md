@@ -37,4 +37,8 @@ The lab executes structured hops, not arbitrary free-text prompts. Presets will 
 ## Verification plan
 Write failing adapter/API tests first; verify behavior-specific red checks with targeted mutations, then implement and rerun. Run the full server/web suites, doctor, build, pins and repository guards sequentially on the Air, or disclose local fallback after `air-test` exit 3. Build and boot the isolated Mock image on port 7721 without an env file, verify `/api/health` and `/api/info`, and browser-check the unchanged Details page plus the new data endpoint. Obtain independent exact-diff review. No merge or deployment.
 
-**BLOCKED: kit, ConsoleViews not published.** UI wiring waits for a merged canonical kit commit.
+The superseding Console-first lab spec uses the explicitly supplied kit commit
+`20dae6b7d67455fe6cbf229377ad83c54c1f1b59`. **BLOCKED for merge: kit publication —
+that commit is not on AI-DEMO-Standalone `main` because #1162 was closed.** This
+feed remains; the shared PR publication and owner review are required before the
+lab PR leaves draft.

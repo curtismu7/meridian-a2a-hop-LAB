@@ -47,7 +47,7 @@ jobs:
           # Only grep's no-match result is successful; filter and read/parse exceptions fail the job.
           set -o pipefail
           git grep -InE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" -- '*.js' '*.mjs' '*.jsx' '*.json' '*.md' ':(exclude)scripts/forbidden-filter.mjs' ':(exclude)scripts/forbidden-filter.test.mjs' | node scripts/forbidden-filter.mjs --stdin
-          node scripts/check-recordings.mjs
+          node server/src/recordings/check-recordings.mjs
           node --test scripts/forbidden-filter.test.mjs
       - name: No AI attribution
         run: bash scripts/check-no-ai-attribution.sh

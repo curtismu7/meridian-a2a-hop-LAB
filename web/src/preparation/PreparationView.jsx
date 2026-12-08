@@ -130,11 +130,14 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     }
   }
 
-  // App keeps this controller mounted across Step through. If the shared view is
-  // Details when the outer Agent + Decision tab returns, use the shared switch:
-  // no reload, no second agent, and no invented consumer site.
+  // App keeps this controller mounted across Step through. Restore Console only
+  // after a real hidden -> active return: an initial +details=1 mount is a deep
+  // link, not a tab return. Keep one agent, one conversation and one run.
+  const wasActive = useRef(active)
   useEffect(() => {
-    if (!active || !viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
+    const returned = active && !wasActive.current
+    wasActive.current = active
+    if (!returned || !viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
     const control = [...viewRef.current.querySelectorAll('[data-testid=extra-view-switch]')]
       .find((element) => element.textContent === 'Console view')
     control?.click()
@@ -234,11 +237,11 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     ],
     step: (hop) => hop.note,
   }
-  return <section ref={viewRef} aria-label="Agent + Decision Console" data-testid="preparation-view">
+  return <section ref={viewRef} aria-label="Payouts concierge Console" data-testid="preparation-view">
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} busy={pending || live.playing || !ready} onAsk={submit} agent={agent}
+    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} busy={pending || live.playing || !ready} onAsk={updateDraft} agent={agent}
       layoutProps={{ evidence, onStartOver: startOver, labId: '/meridian-a2a-hop/' }}
-      details={(slot) => <main className="ca-page" id="main" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
+      details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} intro={intro} />
   </section>
 }

@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 
 describe('App', () => {
-  it('opens the shared Agent + Decision Console and keeps Step through one click away', async () => {
+  it('opens the shared Console and keeps Step through one click away', async () => {
     const { container } = render(<App />)
     expect(await screen.findByTestId('console-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: /concierge/i })).toBeInTheDocument()
@@ -49,6 +49,9 @@ describe('App', () => {
     expect(active().getByTestId('shell-brand')).toHaveTextContent(/one hop at a time/i)
     expect(await screen.findByTestId('send-sign-in')).toBeInTheDocument()
     expect(screen.getByTestId('console-view')).not.toBeVisible()
+    expect([...document.querySelectorAll('main[id=main]')].filter((element) => !element.closest('[hidden]'))).toHaveLength(1)
+    expect(document.querySelector('main.page')).toHaveAttribute('id', 'main')
+    expect(screen.getByTestId('console-view').closest('[hidden]')).toHaveClass('console-host')
     activeClick('nav-agent')
     expect(await screen.findByTestId('console-view')).toBeInTheDocument()
   })

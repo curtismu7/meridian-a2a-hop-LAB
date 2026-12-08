@@ -212,7 +212,7 @@ export default function App() {
   const barProps = {
     ...menu,
     brand: { mark: 'wpt', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
-    nav: { items: [{ id: 'agent', label: 'Agent + Decision' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
+    nav: { items: [{ id: 'agent', label: 'Console + Step through' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
       setView(id === 'steps' ? 'walkthrough' : 'preparation')
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
     } },

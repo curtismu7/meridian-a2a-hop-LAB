@@ -9,7 +9,9 @@ await page.goto(base)
 await page.waitForLoadState('networkidle')
 await page.getByTestId('console-view').waitFor({ state: 'visible' })
 await page.getByTestId('nav-steps').click()
-const title = await page.textContent('main:not([hidden]) h1')
+// Preparation stays mounted (with its conversation) but is hidden by its host.
+// Select the landmark of the visible walkthrough, not that retained Console's duplicate id.
+const title = await page.textContent('main.page h1')
 if (!/one hop at a time/i.test(title)) {
   console.error(`unexpected h1: ${title}`)
   process.exit(1)
