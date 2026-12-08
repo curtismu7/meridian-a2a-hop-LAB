@@ -1,0 +1,12 @@
+{
+  "hosts": [
+    {
+      "host": "local.ping-devops.com",
+      "reason": "The family's public lab-proxy hostname; an explicitly configured Host entry is independent of its browser-facing port."
+    },
+    {
+      "host": "meridian-a2a-hop.local.ping-devops.com",
+      "reason": "The Host name shared/lab-proxy/nginx.conf sends upstream to this lab; compose defaults LAB_ALLOWED_HOSTS to it."
+    }
+  ]
+}
