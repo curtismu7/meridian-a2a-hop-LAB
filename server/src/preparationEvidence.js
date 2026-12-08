@@ -1,0 +1,78 @@
+import { enrichHop } from './vendor/hopDetail.mjs'
+import catalog from './vendor/hop-catalog.json' with { type: 'json' }
+
+// Lab-owned adapter: the redacted Console journal to the published demo-hop/1 views.
+// This module is server-owned so the recording scrubber and the web bundle use the
+// same pure projection without the production image needing frontend source.
+const OUTCOMES = new Set(['completed', 'refused', 'unclear', 'awaiting-input'])
+const KINDS = { 'sign-in': 'sign-in', 'external-agent': 'live-actor-token', 'third-party-exchange': 'actor-token', 'concierge-decides': 'llm-plan', 'exchange-payouts': 'token-exchange', 'mcp-payouts': 'tool-dispatched' }
+const ACTORS = { 'sign-in': ['browser', 'idp'], 'external-agent': ['a2a', 'idp'], 'third-party-exchange': ['a2a', 'idp'], 'concierge-decides': ['page', 'agent'], 'exchange-payouts': ['agent', 'idp'], 'mcp-payouts': ['agent', 'mcp'] }
+const SOURCE_LABELS = { gateway: 'Privilege door', 'lab-pre-check': 'This lab, before gateway contact', 'lab-guard': 'This lab guard, before any door call', 'door-unreachable': 'No responder: the door was unreachable', 'local-backends': 'This lab local backend; no gateway call' }
+const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
+const int = (value) => Number.isInteger(value) && value >= 100 && value <= 599 ? value : null
+
+// Prerequisites belong to the whole fixed-preset action, not to a different preset that ends at this hop.
+const locale = (data, hopId) => {
+  const staticHop = (Array.isArray(data?.hops) ? data.hops : []).find((hop) => hop?.id === hopId)
+  return { title: text(staticHop?.title || hopId, 160) || hopId, ...((ACTORS[hopId] || ['lab', 'lab'])) }
+}
+function stageOf(decision) {
+  return { name: text(decision?.label, 120) || 'Gateway check', result: decision?.outcome === 'pass' ? 'pass' : decision?.outcome === 'fail' ? 'fail' : 'skip', basis: ['checked', 'inferred', 'observed'].includes(decision?.basis) ? decision.basis : 'observed' }
+}
+function safeResponse(entry, recorded = false) {
+  const d = entry?.detail || {}
+  const body = { outcome: OUTCOMES.has(entry?.status) ? entry.status : 'unclear' }
+  if (entry.reason) body.reason = text(entry.reason)
+  if (d.decision) body.router = { matched: d.decision.matched === true, specialist: text(d.decision.specialist, 80), tool: text(d.decision.tool, 100) }
+  if (d.result) body.result = { status: int(d.result.status), rows: Number.isInteger(d.result.rows) ? Math.max(0, d.result.rows) : 0 }
+  if (entry.hopId === 'mcp-payouts') {
+    body.gatewayContacted = d.gatewayContacted === true
+    body.resultSource = SOURCE_LABELS[d.resultSource] ? d.resultSource : 'lab-guard'
+    body.checks = (Array.isArray(d.gatewayTrace) ? d.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map((decision) => ({ label: text(decision?.label, 120) || 'Gateway check', outcome: ['pass', 'fail', 'skipped', 'info'].includes(decision?.outcome) ? decision.outcome : 'info', basis: stageOf(decision).basis })))
+  }
+  const response = { ...(int(d.status) ? { status: d.status } : {}), body }
+  if (!recorded && Array.isArray(entry.tokens)) for (const token of entry.tokens.slice(0, 20)) {
+    if (!token || typeof token !== 'object' || token.raw !== null || token.redacted !== true) continue
+    const role = ['person', 'external-agent-domain', 'payouts-specialist'].includes(token.role) ? token.role : 'captured'
+    body[`${role}_token`] = { redacted: true, claims: token.claims && typeof token.claims === 'object' ? token.claims : {} }
+  }
+  return response
+}
+
+export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorded = null) {
+  const wanted = new Set(Array.isArray(ids) ? ids : [])
+  // Before the first action there is no run: let the shared starter render instead
+  // of draw entire catalog paths as if a preset had already declined them.
+  if (Array.isArray(ids) && !wanted.size) return []
+  const trace = (Array.isArray(suppliedTrace) ? suppliedTrace : []).filter((entry) => entry && typeof entry.hopId === 'string' && KINDS[entry.hopId] && (!ids || wanted.has(entry.id))).slice(0, 60)
+  const hops = trace.map((entry, index) => {
+    const { title, ...actors } = locale(data, entry.hopId)
+    const detail = entry.detail || {}
+    const verdict = entry.status === 'completed' ? 'ok' : entry.status === 'refused' ? 'deny' : 'error'
+    const routerNoMatch = entry.hopId === 'concierge-decides' && detail.decision?.matched === false
+    const stages = (Array.isArray(detail.gatewayTrace) ? detail.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map(stageOf))
+    const note = routerNoMatch ? 'The concierge matched no specialist, so no specialist tool was called.' : entry.status === 'awaiting-input' ? 'Sign-in is waiting for credentials. No turn is replayed automatically.' : text(detail.note || entry.reason || (verdict === 'ok' ? `${title} completed.` : 'The step did not produce a readable result.')) || 'No result was recorded.'
+    const source = recorded?.source === 'recorded' ? 'recorded' : data?.source === 'real' ? 'real' : 'mock'
+    const decision = entry.hopId === 'mcp-payouts' && (verdict === 'deny' || detail.gatewayContacted === true) ? {
+      outcome: verdict === 'deny' ? 'DENY' : stages.some((stage) => stage.result === 'fail') ? 'DENY' : 'RESULT',
+      by: SOURCE_LABELS[detail.resultSource] || 'Privilege door',
+      reasons: [note],
+    } : undefined
+    return {
+      id: text(entry.id, 80) || `hop-${index + 1}`, traceId: text(entry.id, 80), at: text(entry.at, 80), n: index + 1,
+      kind: KINDS[entry.hopId], from: actors[0], to: actors[1], title, label: title, narrative: title,
+      verdict, note, noCall: entry.status === 'awaiting-input', fact: verdict === 'deny' ? 'refused' : verdict === 'error' ? 'unclear' : routerNoMatch ? 'no specialist' : 'completed',
+      source, mock: source === 'mock', ...(source === 'recorded' ? { recordedAt: recorded.recordedAt } : {}),
+      request: { text: `POST /api/console-data/run · fixed preset hop: ${entry.hopId}` },
+      response: safeResponse(entry, source === 'recorded'), ...(stages.length ? { stages } : {}), ...(decision ? { decision } : {}),
+    }
+  })
+  if (ids) {
+    const done = new Set(trace.map((entry) => entry.hopId))
+    for (const hop of (Array.isArray(data?.hops) ? data.hops : [])) if (!done.has(hop.id) && Object.hasOwn(KINDS, hop.id) && hop.status === 'not-run') {
+      const { title, ...actors } = locale(data, hop.id)
+      hops.push({ n: hops.length + 1, kind: KINDS[hop.id], from: actors[0], to: actors[1], title, label: title, verdict: 'skip', note: 'This preset did not run this step.', request: {}, response: {}, source: 'not-run', mock: data?.source !== 'real', noCall: true })
+    }
+  }
+  return hops.map((hop) => enrichHop(hop, catalog, { agent: 'PingAir concierge', a2a: { label: 'Northbridge Agents', article: '' }, mcp: 'payouts MCP' }))
+}

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import { createApp } from '../src/app.js'
+const { createFlow: createMockFlow } = await vi.importActual('../src/flow/orchestrator.js')
 import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
 import { CONSOLE_PRESETS } from '../src/consoleActions.js'
 import { createRunLog, observeStep, doorReplyOutcome } from '../src/runLog.js'
+import { mockRun } from '../src/recordingSupport.js'
 const STEP_IDS = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts', 'delegation-chain']
 const REAL_ENV = {
   MERIDIAN_PINGONE_ENV_ID: 'env-stub',
@@ -15,11 +17,13 @@ const RAW = ['eyJhbGciOiJub25lIn0', 'eyJzdWIiOiJ1c2VyLTcifQ', 'c2lnbmF0dXJl'].jo
 
 let app
 let runLogWrite
+let recordingLoader
 beforeEach(() => {
   delete process.env.DEMO_MODE
   for (const key of Object.keys(REAL_ENV)) delete process.env[key]
   runLogWrite = []
-  app = createApp({ runLogWrite: (line) => runLogWrite.push(line), runObsReaders: [] })
+  recordingLoader = { find: vi.fn().mockReturnValue(null), doctorChecks: vi.fn().mockReturnValue([]) }
+  app = createApp({ runLogWrite: (line) => runLogWrite.push(line), runObsReaders: [], replay: recordingLoader })
 })
 afterEach(() => {
   delete process.env.DEMO_MODE
@@ -67,6 +71,33 @@ describe('Console data: no run and executable presets', () => {
     expect(refusals.every((prompt) => !prompt.run.overrides.request || prompt.run.overrides.request.headers.Authorization === '<redacted>')).toBe(true)
     expect(JSON.stringify(refusals)).not.toMatch(/\{external_subject_token\}|\{external_actor_token\}|\{basic:/)
     expect(JSON.stringify(res.body)).not.toContain(RAW)
+  })
+
+  it('replays only an exact reviewed recording and performs no Mock execution', async () => {
+    recordingLoader.find.mockReturnValue({ source: 'recorded', recordedAt: '2026-12-01', params: {}, hops: [{ n: 1, kind: 'sign-in', from: 'browser', to: 'idp', verdict: 'ok', request: {}, response: {}, source: 'recorded', recordedAt: '2026-12-01' }] })
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts', overrides: { intent: 'client text must not become execution' } })
+    expect(res.body.recorded.source).toBe('recorded')
+    expect(res.body.executed).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+    expect(res.body.data.trace).toEqual([])
+    expect(recordingLoader.find).toHaveBeenCalledWith('recent-payouts', {})
+  })
+
+  it('isolates a recorded replay from journal and token evidence left by an earlier live run', async () => {
+    await request(app).post('/api/console-data/run').send({ presetId: 'no-specialist' })
+    expect((await consoleData()).body.trace).not.toEqual([])
+    recordingLoader.find.mockReturnValue({ source: 'recorded', recordedAt: '2026-12-01', params: {}, hops: [{ n: 1, kind: 'sign-in', from: 'browser', to: 'idp', verdict: 'ok', request: {}, response: {}, source: 'recorded', recordedAt: '2026-12-01' }] })
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    expect(res.body.recorded.source).toBe('recorded')
+    expect(res.body.data.trace).toEqual([])
+    expect(res.body.data.tokens).toEqual([])
+  })
+
+  it('falls back to real Mock execution when no exact recording exists', async () => {
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    expect(res.body.pending).toBe(false)
+    expect(res.body.recorded).toBeUndefined()
+    expect(res.body.executed).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+    expect(res.body.data.trace.length).toBeGreaterThan(0)
   })
 
   it('preserves an unknown intent as an executable no-specialist router case, not a new capability', async () => {
@@ -567,17 +598,30 @@ describe('Console run mode and Real generation coverage', () => {
       async runStep(step) { realCalls.push(step); return { ok: false, step, status: 500, response: { error: 'real_must_not_run' } } },
     }
     Object.assign(process.env, REAL_ENV)
-    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
-    // Flip after the route captures Mock but before any prerequisite executes.
-    const actions = await import('../src/consoleActions.js')
-    const runner = actions.runConsolePreset
-    vi.spyOn(actions, 'runConsolePreset').mockImplementation(async (options) => {
-      await new Promise((resolve, reject) => request(app).post('/api/mode').send({ mode: 'real' }).end((error) => error ? reject(error) : resolve()))
-      return runner(options)
+    const flowModule = await import('../src/flow/orchestrator.js')
+    vi.spyOn(flowModule, 'createFlow').mockImplementation((...args) => {
+      const engine = createMockFlow(...args)
+      const original = engine.runStep.bind(engine)
+      engine.runStep = async (step, overrides) => {
+        if (step === 'concierge-decides') await new Promise((resolve) => realFlow.release = resolve)
+        return original(step, overrides)
+      }
+      return engine
     })
-    const response = await request(app).post('/api/console-data/run').send({ presetId: 'other-specialist-tool' })
-    expect(response.status).toBe(200)
-    expect(response.body.data.source).toBe('mock')
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    const preset = request(app).post('/api/console-data/run').send({ presetId: 'other-specialist-tool' })
+    preset.then(() => {})
+    await vi.waitFor(() => expect(realFlow.release).toEqual(expect.any(Function)))
+    let switched = false
+    const switching = request(app).post('/api/mode').send({ mode: 'real' })
+    switching.then(() => { switched = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(switched).toBe(false)
+    realFlow.release()
+    const response = await preset
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({ error: 'execution_cancelled' })
+    expect((await switching).status).toBe(200)
     expect(realCalls).toEqual([])
     expect(process.env.DEMO_MODE).toBe('real')
   })
@@ -593,6 +637,207 @@ describe('Console run mode and Real generation coverage', () => {
     }
     expect((await run({ step: 'third-party-exchange' })).body.status).toBe(200)
     expect((await run({ step: 'exchange-payouts' })).body.status).toBe(200)
+  })
+
+  it('11: revokes a prior sign-in journal credential on a full mode round trip', async () => {
+    const realFlow = {
+      captured: [], reset() { this.captured.length = 0 },
+      async signInSubmit() {
+        this.captured.push({ label: 'Sign in', raw: RAW, decoded: { sub: 'user-7' } })
+        return { ok: true, status: 200, response: { access_token: RAW } }
+      },
+      async runStep(step) { return { ok: true, step, status: step === 'sign-in' ? 200 : 202, piFlow: step === 'sign-in' ? { status: 'USERNAME_PASSWORD_REQUIRED' } : undefined, response: {} } },
+    }
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    await request(app).post('/api/mode').send({ mode: 'mock' })
+    await request(app).post('/api/mode').send({ mode: 'real' })
+    const result = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    expect(result.status).toBe(202)
+    expect(result.body).toMatchObject({ pending: true, reason: 'awaiting-sign-in', step: 'sign-in', executed: ['sign-in'] })
+    expect(result.body.data.trace).toHaveLength(1)
+    expect(result.body.data.trace[0]).toMatchObject({ hopId: 'sign-in', status: 'awaiting-input' })
+    expect(result.body.data.hops.find((hop) => hop.id === 'sign-in').status).toBe('awaiting-input')
+    expect(result.body.data.tokens).toEqual([])
+    const stored = (await consoleData()).body
+    expect(stored.tokens).toEqual([])
+    expect(stored.trace[0].detail.status).toBe(200)
+    expect(stored.hops.find((hop) => hop.id === 'sign-in').status).toBe('awaiting-input')
+  })
+})
+
+describe('Console execution ownership', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function blockedReal() {
+    let release
+    const calls = []
+    return {
+      calls,
+      release: () => release?.(),
+      captured: [], reset() {},
+      async signInSubmit() { this.captured.push({ label: 'Sign in', raw: RAW, decoded: { sub: 'user-7' } }); return { ok: true, status: 200, response: { access_token: RAW } } },
+      async runStep(step, overrides) {
+        calls.push(step)
+        if (step === 'sign-in') {
+          this.captured.push({ label: 'Sign in', raw: RAW, decoded: { sub: 'user-7' } })
+          return { ok: true, step, response: { access_token: RAW } }
+        }
+        if (step === 'concierge-decides') await new Promise((resolve) => { release = resolve })
+        return {
+          'external-agent': { ok: true, step, response: {} },
+          'third-party-exchange': { ok: true, step, status: 200, response: { access_token: RAW } },
+          'concierge-decides': { ok: true, step, decision: { matched: true, specialist: 'meridian-payouts', tool: overrides?.intent === 'Take a guest payment' ? 'take_guest_payment' : 'query_account_payouts' } },
+        }[step] ?? { ok: false, step, status: 404, response: {} }
+      },
+    }
+  }
+
+  it('Start over waits for in-flight I/O, suppresses its result and blocks later steps and capture', async () => {
+    const realFlow = blockedReal()
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [], recordingConfig: { realHosts: ['real.invalid'] } })
+    expect((await request(app).get('/api/info')).body).toMatchObject({ mode: 'real', realConfigured: true })
+    const pending = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    pending.then(() => {}) // Supertest starts a request when it is awaited or then'd.
+    await vi.waitFor(() => expect(realFlow.calls).toContain('concierge-decides'))
+    const resetting = request(app).post('/api/flow/reset')
+    let resetSettled = false
+    resetting.then(() => { resetSettled = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(resetSettled).toBe(false)
+    realFlow.release()
+    expect((await pending).status).toBe(409)
+    expect((await resetting).status).toBe(200)
+    expect(realFlow.calls.filter((step) => step === 'concierge-decides')).toHaveLength(1)
+    expect(realFlow.calls).not.toContain('exchange-payouts')
+    expect((await consoleData()).body).toMatchObject({ trace: [], tokens: [] })
+    expect((await request(app).post('/api/recordings/capture').send({ useCase: 'recent-payouts' })).status).toBe(404)
+  })
+
+  it('waits for late Real sign-in I/O before switching mode and cancels its reply', async () => {
+    let release
+    const realFlow = {
+      captured: [], reset() { this.captured.length = 0 },
+      async signInSubmit() {
+        await new Promise((resolve) => { release = resolve })
+        this.captured.push({ label: 'Sign in', raw: RAW, decoded: { sub: 'late-user' } })
+        return { ok: true, status: 200, response: { access_token: RAW } }
+      },
+      async runStep() { throw new Error('unexpected step') },
+    }
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    const signingIn = request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    signingIn.then(() => {})
+    await vi.waitFor(() => expect(release).toEqual(expect.any(Function)))
+    let switchSettled = false
+    const switching = request(app).post('/api/mode').send({ mode: 'mock' })
+    switching.then(() => { switchSettled = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(switchSettled).toBe(false)
+    release()
+    expect((await signingIn).status).toBe(409)
+    expect((await switching).status).toBe(200)
+    expect((await consoleData()).body.trace).toEqual([])
+    expect(process.env.DEMO_MODE).toBe('mock')
+    const returning = request(app).post('/api/mode').send({ mode: 'real' })
+    expect((await returning).status).toBe(200)
+    expect(realFlow.captured).toEqual([])
+  })
+
+  it('invalidates and serializes external-token minting across reset and presets', async () => {
+    const releases = []
+    let mints = 0
+    const original = createMockFlow
+    // Hold the real issuer at its asynchronous signing boundary. The route and
+    // Mock orchestrator keep their production mutation behavior under test.
+    const flowModule = await import('../src/flow/orchestrator.js')
+    vi.spyOn(flowModule, 'createFlow').mockImplementation((...args) => {
+      const engine = original(...args)
+      const issue = engine.issuer.issueExternalToken.bind(engine.issuer)
+      engine.issuer.issueExternalToken = async (...tokenArgs) => {
+        mints += 1
+        // Hold only the explicit mint operation; the post-reset preset runs
+        // with the real issuer and proves it gets a complete replacement pair.
+        if (mints > 2) return issue(...tokenArgs)
+        await new Promise((resolve) => releases.push(resolve))
+        return issue(...tokenArgs)
+      }
+      return engine
+    })
+    app = createApp({ runLogWrite: () => {}, runObsReaders: [] })
+    const minting = request(app).post('/api/flow/external-tokens')
+    minting.then(() => {})
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    let resetSettled = false
+    const resetting = request(app).post('/api/flow/reset')
+    resetting.then(() => { resetSettled = true })
+    let presetSettled = false
+    const preset = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    preset.then(() => { presetSettled = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(resetSettled).toBe(false)
+    expect(presetSettled).toBe(false)
+    expect(mints).toBe(1)
+    releases.shift()()
+    await vi.waitFor(() => { expect(mints).toBe(2); expect(releases).toHaveLength(1) })
+    releases.shift()()
+    const cancelledMint = await minting
+    expect(cancelledMint.status).toBe(409)
+    expect((await resetting).status).toBe(200)
+    expect((await preset).status).toBe(200)
+    expect((await request(app).post('/api/flow/run').send({ step: 'third-party-exchange' })).body.status).toBe(200)
+  })
+
+  it('returns execution-owned IDs and data to overlapping preset responses', async () => {
+    const realFlow = blockedReal()
+    const releases = []
+    realFlow.runStep = async function (step, overrides) {
+      this.calls.push(step)
+      if (step === 'concierge-decides') {
+        await new Promise((resolve) => { releases.push(resolve) })
+        return { ok: true, step, decision: { matched: true, specialist: 'meridian-payouts', tool: overrides?.intent === 'Take a guest payment' ? 'take_guest_payment' : 'query_account_payouts' } }
+      }
+      const label = { 'sign-in': 'Sign in', 'third-party-exchange': 'Third-party exchange: external agent -> domain token', 'exchange-payouts': 'Exchange: concierge -> payouts' }[step]
+      this.captured.push({ label, raw: RAW, decoded: { sub: 'user-7', iss: 'https://real.invalid/env', aud: step === 'third-party-exchange' ? ['meridian-concierge', 'meridian-payouts', 'meridian-payments'] : 'meridian-concierge', scope: 'payouts.read', ...(step === 'sign-in' ? {} : { act: { sub: 'meridian-concierge' } }) } })
+      return step === 'mcp-payouts'
+        ? { ok: true, step, status: 200, response: { jsonrpc: '2.0', result: { content: [] } }, gatewayTrace: [{ status: 200, trace: { source: 'real', response: { status: 200 } } }] }
+        : { ok: true, step, status: 200, response: { access_token: RAW } }
+    }
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
+    // Keep real deterministic route/tool vocabulary while isolating this test
+    // from the pinned catalog's independently fail-closed prose check.
+    const mockTwin = async (useCase) => {
+      const twin = await mockRun(useCase)
+      for (const hop of twin.hops) delete hop.spec
+      return twin
+    }
+    app = createApp({ realFlow, mockTwin, runLogWrite: () => {}, runObsReaders: [], recordingConfig: { realHosts: ['real.invalid'] } })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    const first = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    first.then(() => {})
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    let secondSettled = false
+    const second = request(app).post('/api/console-data/run').send({ presetId: 'guest-payment' })
+    second.then(() => { secondSettled = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(secondSettled).toBe(false)
+    expect(releases).toHaveLength(1) // no overlapping engine operation, even before it blocks
+    releases[0]()
+    expect((await first).body.journalIds).toEqual(expect.any(Array))
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    releases[1]()
+    const newer = await second
+    const older = await first
+    expect(newer.body.journalIds).toEqual(expect.any(Array))
+    const own = (body) => body.data.trace.filter((entry) => body.journalIds.includes(entry.id))
+    expect(own(newer.body).at(-1).detail.decision.tool).toBe('take_guest_payment')
+    expect(own(older.body).at(-1).detail.decision.tool).toBe('query_account_payouts')
+    expect(newer.body.journalIds).not.toEqual(older.body.journalIds)
+    expect((await request(app).post('/api/recordings/capture').send({ useCase: 'guest-payment' })).text).toContain('take_guest_payment')
+    expect((await request(app).post('/api/recordings/capture').send({ useCase: 'recent-payouts' })).text).toContain('query_account_payouts')
   })
 })
 
@@ -757,6 +1002,29 @@ describe('Console data: same adapter over stubbed Real steps', () => {
     expect(renewed.tokens).toHaveLength(1)
     expect(renewed.tokens[0].claims.sub).toBe('user-renewed-1')
     expect(JSON.stringify(renewed)).not.toMatch(/secret_note|upstream body/)
+  })
+
+  it('captures only the latest completed preset, not an earlier refusal or another turn', async () => {
+    const realFlow = fakeReal()
+    const mockTwin = vi.fn(async (useCase) => ({ useCase, params: {}, outcome: 'RESULT', hops: [{ n: 1, kind: 'sign-in', title: 'Sign in', fact: 'Mock sign-in', note: 'Mock sign-in', verdict: 'ok', request: {}, response: {} }], reply: 'Mock reply' }))
+    app = createApp({ realFlow, mockTwin, runLogWrite: () => {}, runObsReaders: [], recordingConfig: { cast: [], realHosts: ['test.invalid'], extraClaims: [] } })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    await request(app).post('/api/console-data/run').send({ presetId: 'skip-concierge' })
+    const before = await request(app).post('/api/recordings/capture').send({ useCase: 'skip-concierge' })
+    expect(before.status).toBe(200)
+    expect(JSON.parse(before.text).outcome).toBe('DENY')
+    await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    const after = await request(app).post('/api/recordings/capture').send({ useCase: 'recent-payouts' })
+    expect(after.status).toBe(200)
+    const recording = JSON.parse(after.text)
+    expect(recording.labVersion).toBe('0.1.0')
+    expect(mockTwin).toHaveBeenCalledWith('recent-payouts')
+    expect(recording.outcome).not.toBe('DENY')
+    expect(recording.hops.filter((hop) => hop.verdict !== 'skip').map((hop) => hop.kind)).toEqual(['live-actor-token', 'actor-token', 'llm-plan'])
+    expect(recording.hops.every((hop) => hop.verdict !== 'deny')).toBe(true)
+    const old = await request(app).post('/api/recordings/capture').send({ useCase: 'skip-concierge' })
+    expect(JSON.parse(old.text).outcome).toBe('DENY')
+    expect((await consoleData()).body.trace.some((entry) => entry.status === 'refused')).toBe(true)
   })
 
   it('keeps a stubbed Real upstream refusal in its own hop with no token invented', async () => {

@@ -74,6 +74,16 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
     forSource: (source) => events.filter((e) => e.source === source),
     stepsForSource: (source, workspaceId = 'default') => ({ ...activeRuns.get(`${source}:${workspaceId}`), entries: activeRuns.get(`${source}:${workspaceId}`)?.entries ?? [] }),
     signInFor: (source, workspaceId = 'default') => activeRuns.get(`${source}:${workspaceId}`)?.entries.some((run) => run.stepId === 'sign-in' && run.result.response?.access_token) ?? false,
+    invalidateCredentials: () => {
+      // A mode reset clears the engines, not the per-mode evidence journals.
+      // A later journal hit must not bypass sign-in or claim an old token.
+      for (const [key, group] of activeRuns) activeRuns.set(key, {
+        ...group,
+        entries: group.entries.map((run) => run.result.response?.access_token
+          ? { ...run, result: { ...run.result, response: { ...run.result.response, access_token: null } }, newTokens: [] }
+          : run),
+      })
+    },
     reset: () => { events = []; activeRuns = new Map() },
   }
 }

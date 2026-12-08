@@ -12,22 +12,8 @@ body {
 main:focus:not(:focus-visible) { outline: none; }
 
 html { font-size: var(--fs, 16px); }
-/* Shell bar (STANDALONE-UI-PATTERNS.md section 1): Core Dark in both themes, Ping Red gradient rule, full-bleed
-   (the -16px cancels the body gutter); wraps at 600px. position: relative anchors the TopMenu sign-in slot. */
-.shell-bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin: 0 -16px; padding: 10px 20px;
-  background: var(--box-dark); color: var(--on-box); border-bottom: 3px solid transparent; border-image: var(--accent-gradient) 1; }
-.shell-bar h1 { margin: 0; color: var(--on-box); font-size: 18px; }
-.shell-brand  { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; font-weight: 700; letter-spacing: 0.02em; }
-.shell-logo { display: inline-grid; place-items: center; min-width: 30px; height: 30px; padding: 0 6px; border-radius: 4px; background: var(--accent-gradient); color: var(--on-accent); font-weight: 800; font-size: 12px; }
 .shell-badge { padding: 2px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--accent-gradient); color: var(--on-accent); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 .shell-badge--real { background: var(--surface-2); color: var(--status-warn); border-color: var(--status-warn); }
-.shell-nav { display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; }
-.shell-nav a { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--on-accent-border); color: var(--on-box); text-decoration: none; font-size: 13px; font-weight: 500; }
-.shell-nav a:hover { background: var(--box-grey); }
-.shell-nav a[aria-current="page"] { background: var(--accent-gradient); border-color: transparent; color: var(--on-accent); font-weight: 700; }
-.shell-who { color: var(--on-box); font-size: 12px; }
-.shell-bar .top-menu { margin-left: auto; }
-@media (max-width: 600px) { .shell-bar { gap: 10px; padding: 10px 16px; } .shell-nav { order: 3; flex-basis: 100%; } }
 .lede { margin: 12px 0 0; color: var(--muted); font-size: 13px; max-width: 620px; }
 .mode-btn {
   border: 1px solid var(--border);
@@ -51,8 +37,8 @@ html { font-size: var(--fs, 16px); }
 .run-obs-reread:disabled { opacity: 0.6; cursor: default; }
 .run-obs-reread:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
 .run-obs-note { color: var(--muted); font-size: 12px; max-width: 80ch; }
-.columns { display: flex; gap: 16px; margin-top: 16px; align-items: flex-start; }
-.stepnav { width: 280px; flex-shrink: 0; display: flex; flex-direction: column; gap: 4px; }
+.columns { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: flex-start; }
+.stepnav { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .stepnav-item {
   text-align: left;
   background: var(--surface);
@@ -66,7 +52,14 @@ html { font-size: var(--fs, 16px); }
 }
 .stepnav-item.done { border-color: var(--status-ok); }
 .stepnav-item.current { border-color: var(--accent); }
-.main-pane { flex: 1; min-width: 0; }
+.main-pane { min-width: 0; }
+.columns > .captured { grid-column: 1 / -1; min-width: 0; max-width: 100%; overflow-x: auto; }
+/* The walkthrough has room for exact protocol claim names. Break long names at a
+   word/underscore boundary, not every letter; raw JSON and values are unchanged. */
+.columns .jform[data-depth] .jform__row,
+.columns .jsec__body .jform--flat .jform__row { grid-template-columns: minmax(min(260px, 45%), max-content) minmax(0, 1fr); }
+.columns .jform__k { overflow-wrap: normal; }
+
 
 .hop {
   background: var(--surface);
@@ -177,8 +170,10 @@ th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 6px 
 th { color: var(--muted); font-weight: 600; }
 
 @media (max-width: 900px) {
-  .columns { flex-direction: column; }
+  .columns { grid-template-columns: minmax(0, 1fr); }
   .stepnav { width: 100%; }
+  .columns .jform[data-depth] .jform__row,
+  .columns .jsec__body .jform--flat .jform__row { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Presenter mode: bigger type for a second screen */

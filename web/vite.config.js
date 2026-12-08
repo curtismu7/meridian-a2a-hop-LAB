@@ -17,5 +17,7 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test-setup.js'],
+    // shared/story's .mjs and shared HopDetail's node:test suites run under node --test.
+    exclude: ['**/node_modules/**', '**/dist/**', 'src/story/**/*.test.mjs', 'src/vendor/**/*.test.mjs'],
   },
 })

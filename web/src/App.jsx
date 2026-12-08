@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.js'
 import { getPresenter, setPresenter } from './presenter.js'
 import { fillCast } from './cast.js'
@@ -7,15 +7,16 @@ import DiagramView from './DiagramView.jsx'
 import Hop from './Hop.jsx'
 import SignInForm from './SignInForm.jsx'
 import CapturedTokens from './CapturedTokens.jsx'
-import ShelfLink from "./components/ShelfLink.jsx";
 import VerifyMark from "./components/VerifyMark.jsx";
-import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx'
+import { applyFontSize } from './top-menu/TopMenu.jsx'
+import ShellBar from './top-menu/ShellBar.jsx'
 import RunObservability from './run-observability/RunObservability.jsx'
 import { AIRLINE } from './brand/airlineBrand.js'
 // Opened from Customer Agent LAB (UC2.5 routes here): strip + header Back only. This lab is one fixed walkthrough with no scenario or
 // vertical to preselect, so nothing else changes.
 import ReturnLink from "./return-link/ReturnLink.jsx";
 import TalkTrackDialog from "./talk-track/TalkTrackDialog.jsx";
+import PreparationView from './preparation/PreparationView.jsx'
 import talkMd from "../../docs/talk-track.md?raw";
 
 import fs from 'node:fs'
@@ -30,12 +31,18 @@ const RUN_STREAMS = [
 ]
 
 const REREAD_MS = 5000
+export const LAB_ID = '/meridian-a2a-hop/'
 
 const THEME_KEY = "ma2a.theme";
 function initialTheme() {
-  try { const t = localStorage.getItem(THEME_KEY); if (t === "light" || t === "dark") return t; } catch { /* storage blocked */ }
+  try {
+    const shared = JSON.parse(localStorage.getItem(`${LAB_ID}.theme`) || 'null')
+    if (['light', 'dark', 'auto'].includes(shared)) return shared
+    const t = localStorage.getItem(THEME_KEY); if (t === "light" || t === "dark") return t
+  } catch { /* storage blocked */ }
   return "auto";
 }
+
 
 export default function App() {
   const [info, setInfo] = useState(null)
@@ -55,6 +62,7 @@ export default function App() {
   const [current, setCurrent] = useState('sign-in')
   const [presenter, setPresenterState] = useState(false)
   const [talkOpen, setTalkOpen] = useState(false);
+  const [view, setView] = useState(() => window.location.hash === '#step-through' ? 'walkthrough' : 'preparation')
   const talkSteps = (() => {
     const steps = []; let n = 0;
     for (const line of talkMd.split("\n")) {
@@ -117,8 +125,13 @@ export default function App() {
 
   async function switchMode(mode) {
     const res = await api.switchMode(mode)
-    if (res.status === 200) setInfo(await (await fetch('/api/info')).json())
-    else setError(res.body.error || 'Mode switch refused')
+    if (res.status === 200) {
+      setInfo(await (await fetch('/api/info')).json())
+      setState({})
+      setCurrent('sign-in')
+      setPiFlow(null)
+      refreshCaptured()
+    } else setError(res.body.error || 'Mode switch refused')
   }
 
   async function send(step, refusalId) {
@@ -168,6 +181,9 @@ export default function App() {
   }
 
   const mode = info?.mode || 'mock'
+  // Every visible Reset goes through Preparation's generation guard before touching
+  // the engine, including the header control while the walkthrough is selected.
+  const preparationReset = useRef(null)
   // Map the demo's hop to the diagram's walkthrough step (null until the flow starts).
   const HOP_TO_DIAGRAM_STEP = {
     'sign-in': 0,
@@ -180,47 +196,46 @@ export default function App() {
   }
   const diagramStepIndex = state[current] != null ? (HOP_TO_DIAGRAM_STEP[current] ?? null) : null
 
+  // The shared Console owns the same controlled header in Console and Details.
+  const menu = useMemo(() => ({
+    mode: { value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null },
+    theme: { value: theme, onChange: pickTheme },
+    talkTrack: { active: talkOpen, onToggle: () => setTalkOpen((v) => !v) },
+    fontSize: { value: fontStep, onChange: setFontStep },
+    present: { active: presenter, onToggle: togglePresenter },
+    help: { href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' },
+    version: LAB_VERSION,
+    onReset: () => preparationReset.current ? preparationReset.current() : startOver(),
+    shelf: true,
+    extra: { node: <><VerifyMark id="meridian-a2a-hop" /><ReturnLink app="meridian-a2a-hop" variant="header" /></>, sheet: <ReturnLink app="meridian-a2a-hop" variant="header" /> },
+  }), [mode, info, theme, talkOpen, fontStep, presenter])
+  const barProps = {
+    ...menu,
+    brand: { mark: 'wpt', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
+    nav: { items: [{ id: 'agent', label: 'Agent + Decision' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
+      setView(id === 'steps' ? 'walkthrough' : 'preparation')
+      if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
+    } },
+  }
+  const header = <ShellBar {...barProps} />
+
   return (
     <div className="shell">
-      <header className="shell-bar">
-        <span className="shell-brand">
-          <span className="shell-logo" aria-hidden="true">wpt</span>
-          <h1>{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
-          <span className={mode === 'real' ? 'shell-badge shell-badge--real' : 'shell-badge'} data-testid="mode-badge">
-            {mode === 'real' ? 'Real' : 'Mock'}
-          </span>
-        </span>
-        <nav className="shell-nav" aria-label="Pages">
-          <a href="#main" aria-current="page">Hop walkthrough</a>
-        </nav>
-        <span className="shell-who" data-testid="who">
-          {tokens.length > 0 ? `${fillCast('Jordan Ellis')} · signed in` : 'not signed in'}
-        </span>
-        <TopMenu
-          mode={{ value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null }}
-          theme={{ value: theme, onChange: pickTheme }}
-          talkTrack={{ active: talkOpen, onToggle: () => setTalkOpen((v) => !v) }}
-          fontSize={{ value: fontStep, onChange: setFontStep }}
-          present={{ active: presenter, onToggle: togglePresenter }}
-          help={{ href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' }}
-          version={LAB_VERSION}
-          onReset={startOver}
-        >
-          <ShelfLink />
-          <VerifyMark id="meridian-a2a-hop" />
-          <ReturnLink app="meridian-a2a-hop" variant="header" />
-        </TopMenu>
-      </header>
-
-      <main className="page" id="main" tabIndex={-1}>
-      <section className="banner simulation">{fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
+      {view === 'walkthrough' && header}
+      <a href="#main" className="shell-skip">Skip to content</a>
+      <section className="banner simulation" aria-label="Mode and source"><span className={`shell-badge${mode === 'real' ? ' shell-badge--real' : ''}`} data-testid="mode-badge">{mode === 'real' ? 'Real' : 'Mock'}</span> {fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
       <ReturnLink app="meridian-a2a-hop" />
+      <div className="console-host" hidden={view !== 'preparation'}>
       {error && (
         <div className="banner error" role="alert">
           {error}
         </div>
       )}
 
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} resetRef={preparationReset} active={view === 'preparation'} shellBar={barProps} />
+      </div>
+      <main hidden={view !== 'walkthrough'} className="page" id="main" tabIndex={-1}>
+      <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
       <p className="lede">
         Every hop is a token exchange and a call through a Privilege door. Each form is prefilled from the
         step before it; change any value before you send.
@@ -235,7 +250,6 @@ export default function App() {
               {state[s.id] ? '✓' : s.n} · {fillCast(s.title)}
             </button>
           ))}
-          <CapturedTokens tokens={tokens} />
         </nav>
 
         <div className="main-pane">
@@ -269,6 +283,7 @@ export default function App() {
             ))}
           {current === 'delegation-chain' && <DelegationChain tokens={tokens} />}
         </div>
+        <CapturedTokens tokens={tokens} />
       </div>
       <div className="run-obs-slot">
         {mode === 'real' && (
@@ -281,9 +296,8 @@ export default function App() {
         )}
         <RunObservability record={obs} source={mode} streams={RUN_STREAMS} />
       </div>
-        <TalkTrackDialog isOpen={talkOpen} onClose={() => setTalkOpen(false)} talk={talkSteps} />
-
       </main>
+      <TalkTrackDialog isOpen={talkOpen} onClose={() => setTalkOpen(false)} talk={talkSteps} />
     </div>
   )
 }

@@ -12,11 +12,16 @@ import { RunObsError } from './runObservability.js'
 import { readersFromEnv } from './runObservabilityReaders.js'
 import { buildConsoleData } from './consoleData.js'
 import { runConsolePreset } from './consoleActions.js'
+import { loadRecordings } from './recordings/replay.mjs'
+import { createCapture } from './recordings/capture.mjs'
+import recordingConfig from '../../recordings/recordings.config.json' with { type: 'json' }
+import packageInfo from '../../package.json' with { type: 'json' }
+import { mockRun, evidenceForTrace } from './recordingSupport.js'
 
 // runLog / runLogWrite: the run's decision log and where its one-line-per-decision output goes (stdout by default). runObsReaders: the
 // log readers for a Real record (readersFromEnv() by default: Elasticsearch with a read-only key, nothing else unless opted in).
 // realFlow: replaces the Real flow (the tests inject a fake, since the real one needs a live PingOne tenant).
-export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, realFlow: injectedRealFlow } = {}) {
+export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, realFlow: injectedRealFlow, recordingConfig: injectedRecordingConfig = recordingConfig, mockTwin = mockRun, replay = loadRecordings({ dir: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../recordings'), labVersion: packageInfo.version }) } = {}) {
   const app = express()
   app.disable('x-powered-by')
   app.use(express.json({ limit: '256kb' }))
@@ -38,6 +43,27 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   const flow = createFlow()
   const realFlow = injectedRealFlow ?? createRealFlow({ netguard })
   const runLog = injectedRunLog ?? createRunLog({ write: runLogWrite })
+  // The synchronous shared scrubber receives an already-built deterministic Mock
+  // twin on every export request. It never invokes async lab execution itself.
+  const recordingScrub = { ...injectedRecordingConfig, mock: null }
+  const recordingCapture = createCapture({ mode, scrub: recordingScrub })
+  let engineTail = Promise.resolve()
+  let engineGeneration = 0
+  const enqueue = (work, { cancel = false } = {}) => {
+    const generation = engineGeneration
+    const run = engineTail.then(async () => cancel && generation !== engineGeneration ? { cancelled: true } : work(() => generation === engineGeneration))
+    engineTail = run.catch(() => {})
+    return run
+  }
+  app.use('/api/recordings/capture', async (req, res, next) => {
+    const prepared = await enqueue(async (current) => {
+      try { recordingScrub.mock = req.body?.useCase ? await mockTwin(req.body.useCase) : null }
+      catch { recordingScrub.mock = null }
+      return current() ? { ready: true } : { cancelled: true }
+    }, { cancel: true })
+    if (prepared.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
+    next()
+  })
   // Who the current run is about, read from the newest captured token's claims (never the token itself).
   const who = () => {
     const claims = (mode() === 'real' ? realFlow.captured : flow.captured).at(-1)?.decoded
@@ -95,7 +121,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     })
   })
 
-  app.post('/api/mode', (req, res) => {
+  app.post('/api/mode', async (req, res) => {
     const want = req.body && req.body.mode
     if (want !== 'mock' && want !== 'real') {
       return res.status(400).json({ error: 'mode must be "mock" or "real"' })
@@ -108,7 +134,16 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     if (want === 'real' && !realConfigured) {
       return res.status(409).json({ error: 'Real mode is not configured (set MERIDIAN_* in the shared env).' })
     }
-    process.env.DEMO_MODE = want
+    // A mode change is an engine reset boundary too: wait for outstanding I/O,
+    // cancel queued work, then discard any state its late supplier just wrote.
+    engineGeneration += 1
+    await enqueue(() => {
+      flow.reset()
+      realFlow.reset()
+      runLog.invalidateCredentials()
+      recordingCapture.clear()
+      process.env.DEMO_MODE = want
+    })
     res.json({ mode: mode() })
   })
 
@@ -120,46 +155,66 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     res.json({ tokens: active })
   })
 
-  app.post('/api/flow/reset', (req, res) => {
-    flow.reset()
-    realFlow.reset()
-    runLog.reset()
+  app.post('/api/flow/reset', async (req, res) => {
+    engineGeneration += 1
+    await enqueue(() => {
+      flow.reset()
+      realFlow.reset()
+      runLog.reset()
+      recordingCapture.clear()
+    })
     res.json({ ok: true })
   })
 
   app.post('/api/flow/external-tokens', async (_req, res) => {
-    const { subject, actor } = await flow.mintExternalTokens()
+    const result = await enqueue(async (current) => {
+      const tokens = await flow.mintExternalTokens()
+      return current() ? tokens : { cancelled: true }
+    }, { cancel: true })
+    if (result.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
+    const { subject, actor } = result
     res.json({ subject, actor })
   })
 
   function recordSignIn({ source, result, workspaceId, before }) {
     const captured = source === 'real' ? realFlow.captured : flow.captured
     // recordStep owns generation boundaries equally for direct, HTTP and pi.flow sign-ins.
-    runLog.recordStep({ source, stepId: 'sign-in', result, workspaceId, newTokens: captured.filter((token) => !before.has(token)) })
+    return runLog.recordStep({ source, stepId: 'sign-in', result, workspaceId, newTokens: captured.filter((token) => !before.has(token)) })
   }
 
-  async function executeStep({ source, step, overrides, workspaceId }) {
+  async function executeStep({ source, step, overrides, workspaceId, current = () => true }) {
+    if (!current()) return { cancelled: true }
     const before = new Set(source === 'real' ? realFlow.captured : flow.captured)
     const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
-    if (step === 'sign-in') recordSignIn({ source, result, workspaceId, before })
-    else runLog.recordStep({ source, stepId: step, result, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+    if (!current()) return { cancelled: true }
+    const entry = step === 'sign-in' ? recordSignIn({ source, result, workspaceId, before })
+      : runLog.recordStep({ source, stepId: step, result, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
-    return result
+    return { ...result, entry }
   }
 
   app.post('/api/flow/run', async (req, res) => {
     const { step, overrides } = req.body || {}
-    res.json(await executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId }))
+    const result = await enqueue((current) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId, current }), { cancel: true })
+    if (result.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
+    const { entry: _entry, ...response } = result
+    res.json(response)
   })
 
   // pi.flow native sign-in: the UI collects credentials and posts them here (real mode only).
   app.post('/api/flow/sign-in-submit', async (req, res) => {
     if (mode() !== 'real') return res.status(409).json({ error: 'sign-in-submit is a real-mode route' })
     const { username, password } = req.body || {}
-    const before = new Set(realFlow.captured)
-    const outcome = await realFlow.signInSubmit({ username, password })
-    if (outcome.error !== 'no_flow') recordSignIn({ source: 'real', result: outcome, workspaceId: req.workspaceId, before })
-    if (outcome.response?.access_token || (outcome.ok === false && typeof outcome.status === 'number')) for (const e of observeSignIn({ source: 'real', outcome, who: who() })) runLog.record(e)
+    const source = mode()
+    const outcome = await enqueue(async (current) => {
+      const before = new Set(realFlow.captured)
+      const result = await realFlow.signInSubmit({ username, password })
+      if (!current()) return { cancelled: true }
+      if (result.error !== 'no_flow') recordSignIn({ source, result, workspaceId: req.workspaceId, before })
+      if (result.response?.access_token || (result.ok === false && typeof result.status === 'number')) for (const e of observeSignIn({ source, outcome: result, who: who() })) runLog.record(e)
+      return result
+    }, { cancel: true })
+    if (outcome.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
     res.json(outcome)
   })
 
@@ -179,18 +234,55 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     res.json(consoleDataFor(req))
   })
 
-  app.post('/api/console-data/run', async (req, res) => {
-    // The preset, engine and journal all stay in one mode for this whole action.
-    const source = mode()
-    const result = await runConsolePreset({
-      source, id: req.body?.presetId,
-      runStep: (step, overrides) => executeStep({ source, step, overrides, workspaceId: req.workspaceId }),
-      signedIn: () => runLog.signInFor(source, req.workspaceId),
-    })
-    if (!result) return res.status(404).json({ error: 'unknown_console_preset' })
+  app.get('/api/recordings', (_req, res) => {
     res.set('Cache-Control', 'no-store')
-    const data = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: runLog.stepsForSource(source, req.workspaceId) })
-    res.status(result.pending ? 202 : 200).json({ ...result, data })
+    res.json({ checks: replay.doctorChecks(), captureAvailable: mode() === 'real' })
+  })
+
+  // Explicit owner capture/export only. Mock and hosted have no route; the raw run stays in memory.
+  app.post('/api/recordings/capture', (req, res) => recordingCapture.route(req, res))
+
+  app.post('/api/console-data/run', async (req, res) => {
+    // A single shared engine is mutated by only one operation at a time. Reset
+    // increments the generation, cancelling queued work and suppressing late I/O.
+    const execution = await enqueue(async (current) => {
+      // The preset, engine and journal all stay in one mode for this whole action.
+      const source = mode()
+      const useCase = req.body?.presetId
+      const recorded = source === 'mock' ? replay.find(useCase, {}) : null
+      const executionRuns = []
+      const result = await runConsolePreset({
+        source, id: useCase,
+        runStep: async (step, overrides) => {
+          if (!current()) return { ok: false, cancelled: true }
+          if (recorded) return { ok: true, status: 200, recorded: true }
+          const { entry, ...stepResult } = await executeStep({ source, step, overrides, workspaceId: req.workspaceId, current })
+          if (entry) executionRuns.push(entry)
+          return stepResult
+        },
+        // Mode changes invalidate journal credentials with the engine reset;
+        // other preserved per-mode evidence may still supply this run's history.
+        signedIn: () => runLog.signInFor(source, req.workspaceId),
+      })
+      if (!current()) return { cancelled: true }
+      if (!result) return result
+      const journalIds = executionRuns.map((entry) => entry.id)
+      const data = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: runLog.stepsForSource(source, req.workspaceId) })
+      const response = { ...result, data, journalIds }
+      if (recorded) {
+        // A recording is a separate generation of evidence, not a caption over
+        // any earlier live journal or token claims.
+        response.data = { ...buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: [] }), trace: [], tokens: [] }
+        response.recorded = { source: recorded.source, recordedAt: recorded.recordedAt, params: recorded.params, hops: recorded.hops }
+      }
+      const executionData = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: executionRuns })
+      if (source === 'real' && !result.pending && !result.reason) recordingCapture.hold(useCase, { params: {}, hops: evidenceForTrace(executionData, journalIds), outcome: executionData.trace.some((hop) => hop.status === 'refused') ? 'DENY' : 'RESULT', reply: 'Use the lab Mock reply; Real prose is not kept.', startedAt: executionData.trace[0]?.at, labVersion: packageInfo.version, inFlight: false })
+      return response
+    }, { cancel: true })
+    if (!execution) return res.status(404).json({ error: 'unknown_console_preset' })
+    if (execution.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
+    res.set('Cache-Control', 'no-store')
+    res.status(execution.pending ? 202 : 200).json(execution)
   })
 
   // Run observability (rule 27): what each layer left behind for the CURRENT run, in the current mode. Mock rows are simulated

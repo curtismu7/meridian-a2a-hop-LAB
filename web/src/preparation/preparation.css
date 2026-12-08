@@ -1,0 +1,3 @@
+.preparation-note { overflow-wrap: anywhere; }
+[data-testid="preparation-view"] .rec-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+[data-testid="preparation-view"] .evcol__head { min-width: 0; }

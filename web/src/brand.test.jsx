@@ -14,9 +14,10 @@ vi.mock('@vitejs/plugin-react', () => ({ default: () => ({ name: 'test-react' })
 const { default: viteConfig } = await import('../vite.config.js')
 
 describe('the airline brand renders in both sign-in presentations', () => {
-  it('uses the airline name in the page heading', () => {
+  it('uses the airline name in the page heading', async () => {
+    window.history.replaceState(null, '', '#step-through')
     render(<App />)
-    expect(screen.getByRole('heading', { level: 1, name: LAB_TITLE })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: LAB_TITLE })).toBeInTheDocument()
   })
 
   it('substitutes the HTML title instead of shipping the Vite placeholder', async () => {

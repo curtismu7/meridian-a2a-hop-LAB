@@ -45,6 +45,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 async function sendDoor() {
   render(<App />)
+  fireEvent.click(await screen.findByTestId('nav-steps'))
   fireEvent.click(await screen.findByRole('button', { name: /6 · Token -> door/ }))
   fireEvent.click(await screen.findByTestId('send-mcp-payouts'))
 }
@@ -52,6 +53,7 @@ async function sendDoor() {
 describe('What Privilege did on the door hop', () => {
   it('no panel before Send', async () => {
     render(<App />)
+    fireEvent.click(await screen.findByTestId('nav-steps'))
     fireEvent.click(await screen.findByRole('button', { name: /6 · Token -> door/ }))
     await screen.findByTestId('send-mcp-payouts')
     expect(screen.queryByTestId('gateway-trace')).toBeNull()
