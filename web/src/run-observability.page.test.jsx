@@ -103,8 +103,9 @@ describe('re-reading the logs in Real mode', () => {
     expect(screen.queryByTestId('ro-reread')).toBeNull()
   })
 
-  it('a failed sign-in refreshes the record (it recorded a refused person row)', async () => {
+  it('a failed sign-in refreshes the record (it recorded a person info row)', async () => {
     runReply = { ok: true, step: 'sign-in', piFlow: { id: 'f1', status: 'USERNAME_PASSWORD_REQUIRED' } }
+    signInReply = { ok: false, status: 502, response: { error: 'signin_unreachable', error_description: 'The PingOne sign-in request did not complete. Retry sign-in.' }, flow: { message: 'stale flow text' } }
     render(<App />)
     fireEvent.click(await screen.findByTestId('send-sign-in'))
     const form = await screen.findByTestId('sign-in-form')
@@ -113,6 +114,8 @@ describe('re-reading the logs in Real mode', () => {
     fireEvent.change(form.querySelector('input[name=password]'), { target: { value: 'nope' } })
     fireEvent.submit(form.querySelector('form'))
     await waitFor(() => expect(calls).toContain('POST /api/flow/sign-in-submit'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The PingOne sign-in request did not complete. Retry sign-in.')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('stale flow text')
     await waitFor(() => expect(reads()).toBeGreaterThan(before))
   })
 

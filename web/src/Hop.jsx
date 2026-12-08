@@ -11,7 +11,7 @@ export default function Hop({ step, state, onSend }) {
   const [tab, setTab] = useState('result')
   const request = state?.request ?? step.request
   const response = state?.response
-  const refused = state?.refused
+  const refused = state?.refused && typeof state.refused === 'object' ? state.refused : null
   const result = state?.result
 
   return (
@@ -67,11 +67,15 @@ export default function Hop({ step, state, onSend }) {
                 {t}
               </button>
             ))}
-            {response?.status && <span className={`status ${response.status < 400 ? 'ok' : 'bad'}`}>{response.status}</span>}
-            {refused && <span className="status bad">{refused.status}</span>}
+            {state?.variant && typeof state.status === 'number' && <span className={`status ${state.status < 400 ? 'ok' : 'bad'}`}>{state.status}</span>}
+            {refused && typeof refused === 'object' && <span className="status bad">{refused.status}</span>}
             {result?.status === 200 && <span className="status ok">200</span>}
           </div>
-          {tab === 'result' && <Json value={refused ?? result ?? response} label={refused ? 'Refused' : 'Result'} testId={`result-${step.id}`} hot={HOT} />}
+          {tab === 'result' && <>
+            {state?.variant && <p className="hop-blurb" data-testid={`variant-outcome-${step.id}`}><strong>{state.variant === 'skip-concierge' && step.id === 'mcp-payouts' ? { lab: state.variantOutcome === 'refused' ? "Refused by the lab's own claim check" : 'Could not test the Privilege gateway', gateway: state.variantOutcome === 'allowed' ? 'Allowed by the Privilege gateway' : state.variantOutcome === 'refused' ? 'Refused by the Privilege gateway' : 'Could not test the Privilege gateway' }[state.variantChecker] || 'Could not test the Privilege gateway' : { accepted: 'Not refused', refused: 'Refused by PingOne', unknown: 'Could not test' }[state.variantOutcome] || 'Could not test'}:</strong> {state.outcome}</p>}
+            {state?.response?.next && <p className="hop-blurb" data-testid={`next-exchange-${step.id}`}><strong>Next exchange:</strong> {state.response.next}</p>}
+            <Json value={(state?.variant && step.id !== 'mcp-payouts') || state?.response?.next ? response : refused ?? result ?? response} label={refused ? 'Refused' : 'Result'} testId={`result-${step.id}`} hot={HOT} />
+          </>}
           {tab === 'tokens' && <Json value={state?.tokenView ?? 'No token captured on this hop.'} label="Tokens" />}
           {tab === 'request' && <Json value={request} label="Request" hot={HOT} />}
         </div>
