@@ -57,6 +57,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const dataRef = useRef(data)
   const draftRef = useRef(draft)
   const sequence = useRef(0)
+  const sending = useRef(false)
+  const selectedPreset = useRef(null)
+  const historyRef = useRef(history)
+  historyRef.current = history
   dataRef.current = data
   draftRef.current = draft
   const updateDraft = (value) => { draftRef.current = value; setDraft(value) }
@@ -64,6 +68,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   useEffect(() => {
     const token = ++generation.current
+    sending.current = false
     setData({ ...EMPTY, source }); setTurns([]); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
     api.consoleData().then(({ status, body }) => {
       if (generation.current !== token || status !== 200 || body?.source !== source) return
@@ -86,7 +91,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   async function submit(value = draftRef.current) {
     const said = typeof value === 'string' ? value.trim() : ''
-    if (!said || turns.some((turn) => turn.working) || !ready) return
+    if (sending.current || !said || turns.some((turn) => turn.working) || !ready) return
+    sending.current = true
     updateDraft(said)
     const token = ++generation.current
     const id = ++sequence.current
@@ -94,28 +100,32 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     if (!preset) {
       setTurns((items) => [...items, { id: lastKey(id), you: said, who: 'Agent', text: 'I can only run the advertised prompts in this preparation. Choose one from All prompts, then Send. I cannot interpret or execute other free text.', steps: [] }])
       setHistory((items) => [...items, said])
+      sending.current = false
       return
     }
     setError(''); setWaiting(false); setHistory((items) => [...items, said])
     setTurns((items) => [...items, { id: lastKey(id), you: said, working: true, steps: [], runKey: `action-${id}` }])
     try {
       const result = await createPreparationStore().send(said, { data: dataRef.current })
-      if (generation.current !== token) return
-      if (result.data?.source === source) setData(result.data)
-      const hops = result.hops || []
-      const key = `action-${id}`
-      setRun({ hops, key, recording: result.recorded || null })
-      setTurns((items) => items.map((turn) => turn.id === lastKey(id) ? { ...turn, who: result.who || 'Agent', text: result.text, outcome: result.outcome, working: live.playing, runKey: key, steps: hops, governance: governanceOf(hops) } : turn))
-      if (result.pending || result.reason === 'awaiting-sign-in') setWaiting(true)
+      if (generation.current === token) {
+        if (result.data?.source === source) setData(result.data)
+        const hops = result.hops || []
+        const key = `action-${id}`
+        setRun({ hops, key, recording: result.recorded || null })
+        setTurns((items) => items.map((turn) => turn.id === lastKey(id) ? { ...turn, who: result.who || 'Agent', text: result.text, outcome: result.outcome, working: live.playing, runKey: key, steps: hops, governance: governanceOf(hops) } : turn))
+        if (result.pending || result.reason === 'awaiting-sign-in') setWaiting(true)
+      }
     } catch (e) {
       if (import.meta.env.MODE === 'test') console.error('Preparation action failed:', e)
-      if (generation.current !== token) return
-      setTurns((items) => items.map((turn) => turn.id === lastKey(id) ? { ...turn, working: false, text: 'The lab could not complete the request. No new result is claimed.', steps: [] } : turn))
+      if (generation.current === token) setTurns((items) => items.map((turn) => turn.id === lastKey(id) ? { ...turn, working: false, text: 'The lab could not complete the request. No new result is claimed.', steps: [] } : turn))
+    } finally {
+      if (generation.current === token) sending.current = false
     }
   }
 
   async function startOver() {
     const token = ++generation.current
+    sending.current = false
     setTurns([]); updateDraft(''); setHistory([]); setWaiting(false); setSignBusy(false); setError(''); setSelected(null); setCaptureBusy(false); setCaptureMessage('')
     setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
     try {
@@ -209,9 +219,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const signInPanel = waiting ? <div data-testid="preparation-sign-in"><SignInForm flowStatus={signBusy ? 'submitting' : 'inputRequired'} demoUser={demoUser} onSubmit={signIn} /><p>After signing in, send the prompt again. The original turn is not replayed.</p></div> : null
   const agent = <AgentColumn
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
-    status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts. Selection fills the box; Send runs only that fixed preset. Edited or unknown text is not executed.' }}
+    status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
     turns={chatTurns} live={live} panel={signInPanel} onStartOver={startOver}
-    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose from All prompts, then Send' }}
+    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send' }}
   />
   const evidence = <EvidenceColumn
     hops={run.hops} shown={live.shown} started={run.hops.length > 0} selected={selected} onSelect={setSelected} onCloseDetail={() => setSelected(null)}
@@ -221,19 +231,63 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     flowControls={false}
   />
 
-  const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
+  // The kit has no preset onSelect/used props yet: annotate its existing buttons
+  // after every history/category change without editing or replacing those controls.
+  useEffect(() => {
+    const root = viewRef.current
+    const used = historyRef.current
+    const annotate = () => {
+      for (const button of root?.querySelectorAll('[data-testid^="console-prompt-"]') || []) {
+        const id = button.getAttribute('data-testid').slice('console-prompt-'.length)
+        const preset = presetsOf(dataRef.current).find((item) => item.id === id)
+        button.setAttribute('aria-pressed', used.includes(preset?.text) ? 'true' : 'false')
+      }
+    }
+    annotate()
+    const observer = new MutationObserver(annotate)
+    if (root) observer.observe(root, { subtree: true, childList: true })
+    return () => observer.disconnect()
+  }, [history])
+  useEffect(() => {
+    const root = viewRef.current
+    if (!root) return undefined
+    const select = (event) => {
+      const control = event.target.closest?.('[data-testid^="console-prompt-"], [data-testid="prompt-suggestions"], [data-testid="preparation-composer"]')
+      if (!control || !root.contains(control)) return
+      if (['prompt-suggestions', 'preparation-composer'].includes(control.getAttribute('data-testid'))) {
+        if (event.type !== 'change') return
+        const preset = presetsOf(dataRef.current).find((item) => item.id === selectedPreset.current)
+        selectedPreset.current = null
+        if (preset) void submit(preset.text)
+        return
+      }
+      const id = control.getAttribute('data-testid').slice('console-prompt-'.length)
+      const preset = presetsOf(dataRef.current).find((item) => item.id === id)
+      if (preset) void submit(preset.text)
+    }
+    const choose = (event) => {
+      const control = event.target.closest?.('[data-testid="prompt-suggestions"], [data-testid="preparation-composer"]')
+      selectedPreset.current = control?.value || null
+    }
+    root.addEventListener('click', select)
+    root.addEventListener('change', select)
+    root.addEventListener('change', choose, true)
+    return () => { root.removeEventListener('click', select); root.removeEventListener('change', select); root.removeEventListener('change', choose, true) }
+  })
+  const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
   const intro = {
     title: 'PingAir payouts concierge',
     summary: 'Ask the concierge about payouts. The agent chooses only a listed fixed action; the decision shown here is the one recorded by the run. Choose Step through for the full seven-hop token-exchange walkthrough.',
     steps: [
-      { label: 'Choose an advertised request', text: 'Selection fills the composer. Only Send executes the exact fixed action; edited text is refused without a call.' },
+      { label: 'Choose an advertised request', text: 'A preset fills the composer and sends at once. Typing your own prompt still needs Send; edited text is refused without a call.' },
       { label: 'Follow the reported chain', text: 'Console summarizes the decision. Details exposes each reported request, result and redacted token claim.' },
       { label: 'Inspect every exchange', text: 'Step through retains the editable protocol forms, raw educational tokens, delegation chain and run observability.' },
+      { label: 'Review or start again', text: 'Expand Activity for Request and Response, inspect Active Tokens with the shared viewer, or use Start over to clear the conversation and run.' },
     ],
     apis: [
-      { term: 'Fixed Console actions', description: 'Server-authorized catalog entries only; no natural-language execution or implied permission.' },
-      { term: 'RFC 8693 token exchange', description: 'The seven-step walkthrough shows actor and subject claims across the delegated chain.' },
-      { term: 'Privilege doors', description: 'Only a reported door check may claim a decision; local fallback and unreachable-door outcomes stay distinct.' },
+      { term: 'Fixed Console actions · https://agent.example/a2a', description: 'Server-authorized catalog entries only; no natural-language execution or implied permission. Illustrative host; the lab calls its own loopback API.' },
+      { term: 'RFC 8693 token exchange · https://issuer.example/as/token', description: 'The seven-step walkthrough shows actor and subject claims across the delegated chain. Illustrative host, not an outbound endpoint.' },
+      { term: 'Privilege doors · https://gateway.example/mcp', description: 'Only a reported door check may claim a decision; local fallback and unreachable-door outcomes stay distinct. Illustrative host, not a tenant endpoint.' },
     ],
     step: (hop) => hop.note,
   }

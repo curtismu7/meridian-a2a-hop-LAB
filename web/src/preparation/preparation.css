@@ -1,3 +1,11 @@
 .preparation-note { overflow-wrap: anywhere; }
 [data-testid="preparation-view"] .rec-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 [data-testid="preparation-view"] .evcol__head { min-width: 0; }
+/* Lab-owned state only: the vendored kit owns these buttons and their layout. */
+[data-testid="preparation-view"] .console-prompt[aria-pressed="true"] {
+  border-color: var(--console-link);
+  background: var(--console-primary-soft);
+  color: var(--console-text);
+  box-shadow: inset 3px 0 var(--console-link);
+}
+[data-testid="preparation-view"] .agentcol__suggest { margin: 10px 12px 0; }

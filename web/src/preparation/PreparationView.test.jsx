@@ -15,7 +15,7 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/') })
 
 describe('Console first preparation', () => {
-  it('selecting fills, Send posts the fixed preset, and unknown text posts nothing', async () => {
+  it('choosing a suggestion fills and sends once; unknown typed text still needs Send and posts nothing', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     render(<PreparationView source="mock" onReset={vi.fn()} />)
@@ -24,11 +24,10 @@ describe('Console first preparation', () => {
     expect(await screen.findByTestId('evidence-starter')).toBeInTheDocument()
     expect(screen.getByTestId('evidence-count')).toHaveTextContent('nothing run yet')
     expect(screen.queryByTestId('step-detail')).not.toBeInTheDocument()
-    fireEvent.change(screen.getByTestId('prompt-suggestions'), { target: { value: 'recent-payouts' } })
-    expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts')
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'A typed draft' } })
     expect(api.runConsolePreset).not.toHaveBeenCalled()
     fireEvent.change(screen.getByTestId('prompt-suggestions'), { target: { value: 'unknown-iss' } })
-    fireEvent.click(screen.getByTestId('composer-send'))
+    expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
     expect(api.runConsolePreset).toHaveBeenCalledWith('unknown-iss')
     fireEvent.click(screen.getByTestId('composer-send'))
@@ -36,13 +35,14 @@ describe('Console first preparation', () => {
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'Invent a payout' } })
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('composer-send'))
     expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
     expect(await screen.findByText(/only run the advertised prompts/i)).toBeInTheDocument()
     expect(screen.getByTestId('composer-input')).toHaveValue('Invent a payout')
   })
 
-  it('Console shortcuts only fill the composer, reveal one shared Decision in both views, and never send until Send', async () => {
+  it('a Console shortcut fills and sends once, suppresses a double click, and preserves its used highlight and shared Decision', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     render(<PreparationView source="mock" onReset={vi.fn()} />)
@@ -50,12 +50,14 @@ describe('Console first preparation', () => {
     const agentNode = screen.getByTestId('agent-column')
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.change(screen.getByRole('combobox', { name: 'Category' }), { target: { value: 'Existing refusal cases' } })
-    fireEvent.click(await screen.findByTestId('console-prompt-unknown-iss'))
+    const preset = await screen.findByTestId('console-prompt-unknown-iss')
+    expect(preset).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(preset, { detail: 1 })
+    fireEvent.click(preset, { detail: 2 })
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
-    expect(api.runConsolePreset).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledWith('unknown-iss'))
     expect(api.runConsolePreset).toHaveBeenCalledOnce()
+    await waitFor(() => expect(preset).toHaveAttribute('aria-pressed', 'true'))
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
@@ -70,6 +72,34 @@ describe('Console first preparation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
     expect(screen.getByTestId('console-view')).toBeInTheDocument()
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByRole('combobox', { name: 'Category' }), { target: { value: 'Existing refusal cases' } })
+    await waitFor(() => expect(screen.getByTestId('console-prompt-unknown-iss')).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {
+    api.runConsolePreset.mockResolvedValue({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('composer-input')
+    expect(document.querySelectorAll('.console-journey > li')).toHaveLength(4)
+    expect(document.querySelector('.console-summary').textContent.length).toBeGreaterThan(20)
+    expect(document.querySelector('.console-api-guide').open).toBe(false)
+    expect(document.querySelector('.console-api-guide').textContent).toContain('https://issuer.example/as/token')
+    for (const name of ['Trace', 'Active Tokens']) {
+      const panel = document.querySelector(`[aria-label="${name}"]`)
+      expect(panel.open).toBe(false)
+      panel.querySelector('summary').click()
+      expect(panel.open).toBe(true)
+      panel.querySelector('summary').click()
+      expect(panel.open).toBe(false)
+    }
+    fireEvent.click(await screen.findByTestId('console-prompt-recent-payouts'))
+    await screen.findByTestId('turn-answer-text')
+    const activity = document.querySelector('[aria-label="Trace"]')
+    activity.querySelector('summary').click()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand step 1' }))
+    expect(document.querySelector('.console-trace .sdp__cols')).toHaveTextContent('Request')
+    expect(document.querySelector('.console-trace .sdp__cols')).toHaveTextContent('Response')
+    expect(await screen.findByRole('button', { name: 'Pop out step 1' })).toBeInTheDocument()
   })
 
   it('shows only a reported refusal DENY, never a permit inferred from a successful route', async () => {
