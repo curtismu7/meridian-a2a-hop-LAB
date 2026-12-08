@@ -35,7 +35,7 @@ export const STEPS = [
       {
         id: 'unknown-iss',
         label: 'Trust an issuer that was never registered',
-        expected: 'at Third-party exchange: refused by the authorization server if no trusted-issuer row matches',
+        expected: 'refused: unknown issuer (no trusted-issuer row for it)',
       },
     ],
   },

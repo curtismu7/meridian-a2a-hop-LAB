@@ -22,6 +22,13 @@ const claims = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').t
 const reply = (status, json) => ({ status, json })
 const tokenReply = (value = 'stub-token') => reply(200, { access_token: value, token_type: 'Bearer' })
 
+function validJWT(payload) {
+  return `stub-header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.stub-signature`
+}
+function validExternalPair(issuer = 'https://registered-issuer.example') {
+  return { subject: validJWT({ iss: issuer, sub: 'jordan.ellis' }), actor: validJWT({ iss: issuer, sub: 'northbridge-runner-01' }) }
+}
+
 beforeEach(() => {
   for (const [key, value] of Object.entries(ENV)) {
     saved[key] = process.env[key]
@@ -69,7 +76,7 @@ describe('stubbed Real refusal variants', () => {
     ['actor-token-type-access', { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: 'stub-subject', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', scope: 'mp:concierge', actor_token: 'stub-actor', actor_token_type: 'urn:ietf:params:oauth:token-type:access_token' }],
     ['no-actor-token', { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: 'stub-subject', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', scope: 'mp:concierge' }],
   ])('constructs the intended actual POST form for %s', async (refusal, expected) => {
-    const upstream = { error: `actual_${refusal}` }
+    const upstream = { error: 'invalid_request', error_description: `actual_${refusal}` }
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify(upstream), { status: 400, headers: { 'content-type': 'application/json' } }))
     const pingone = createPingOne({ envId: 'stub-environment', fetchImpl, externalSigner: (claims) => claims.sub === 'jordan.ellis' ? 'stub-subject' : 'stub-actor' })
     const flow = createRealFlow({ pingone })
@@ -98,7 +105,7 @@ describe('stubbed Real refusal variants', () => {
   })
 
   it('sends access_token as the actor token type and shows the actual refusal', async () => {
-    const upstream = { error: 'upstream_actor_type_reply', error_description: 'Actual PingOne answer.' }
+    const upstream = { error: 'invalid_request', error_description: 'Actual actor-type answer.' }
     const pingone = stubPingOne({ thirdParty: [reply(400, upstream)] })
     const flow = createRealFlow({ pingone })
     await flow.runStep('external-agent')
@@ -108,7 +115,7 @@ describe('stubbed Real refusal variants', () => {
   })
 
   it('omits the actor token and its type and shows the actual refusal', async () => {
-    const upstream = { error: 'upstream_missing_actor_reply', error_description: 'Actual PingOne answer.' }
+    const upstream = { error: 'invalid_request', error_description: 'Actual missing-actor answer.' }
     const pingone = stubPingOne({ thirdParty: [reply(400, upstream)] })
     const flow = createRealFlow({ pingone })
     await flow.runStep('external-agent')
@@ -118,7 +125,7 @@ describe('stubbed Real refusal variants', () => {
   })
 
   it('defers the unknown-issuer exchange, consumes a separate untrusted pair, and preserves normal state', async () => {
-    const pingone = stubPingOne({ thirdParty: [tokenReply('first-captured-token'), reply(400, { error: 'pingone_unknown_issuer' }), tokenReply('normal-after-variant')] })
+    const pingone = stubPingOne({ thirdParty: [tokenReply('first-captured-token'), reply(400, { error: 'invalid_request', error_description: 'pingone_unknown_issuer' }), tokenReply('normal-after-variant')] })
     const flow = createRealFlow({ pingone })
     const normal = await flow.runStep('external-agent')
     const trustedPair = { subject: normal.external.subject, actor: normal.external.actor }
@@ -133,7 +140,7 @@ describe('stubbed Real refusal variants', () => {
     expect(flow.captured).toEqual(capturedBefore)
 
     const refusal = await flow.runStep('third-party-exchange')
-    expect(refusal).toMatchObject({ ok: false, refused: true, status: 400, response: { error: 'pingone_unknown_issuer' } })
+    expect(refusal).toMatchObject({ ok: false, refused: true, status: 400, response: { error: 'invalid_request', error_description: 'pingone_unknown_issuer' } })
     expect(pingone.thirdPartyExchange.mock.calls[1][0]).toMatchObject({ subjectToken: armed.external.subject, actorToken: armed.external.actor })
     expect(flow.captured).toEqual(capturedBefore)
     expect(flow.captured[0].raw).toBe('first-captured-token')
@@ -176,5 +183,136 @@ describe('stubbed Real refusal variants', () => {
     const response = await request(app).post('/api/flow/run').send({ step: 'third-party-exchange', overrides: { request: { body: { grant_type: 'authorization_code', scope: 'openid admin', extra: 'do-not-forward' } } } })
     expect(response.body).toMatchObject({ ok: false, status: 400, response: { error: 'unsupported_real_override' } })
     expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
+  })
+
+  it('classifies only a 400 request-level OAuth error as refused', async () => {
+    const pingone = stubPingOne({ thirdParty: [reply(400, { error: 'invalid_request', error_description: 'Actual refusal.' })] })
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    expect(await flow.runStep('third-party-exchange', { refusal: 'actor-token-type-access' })).toMatchObject({ refused: true, variantOutcome: 'refused', outcome: 'PingOne refused this OAuth token-exchange request.' })
+  })
+
+  it.each([
+    [400, { error: 'invalid_client', error_description: 'Client authentication failed.' }],
+    [400, { error: 'unrecognized', error_description: 'Unknown error.' }],
+    [401, { error: 'invalid_request' }],
+    [429, { error: 'invalid_request' }],
+    [500, { error: 'invalid_request' }],
+    [503, { error: 'temporarily_unavailable' }],
+    [302, { error: 'invalid_request' }],
+    [400, null],
+  ])('reports HTTP %i with %o as Could not test, not refused or accepted', async (status, upstream) => {
+    const pingone = stubPingOne({ thirdParty: [reply(status, upstream)] })
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    const result = await flow.runStep('third-party-exchange', { refusal: 'actor-token-type-access' })
+    expect(result).toMatchObject({ ok: false, refused: false, variantOutcome: 'unknown', status, response: upstream ?? {} })
+    expect(result.outcome).toMatch(/could not establish/i)
+    expect(flow.captured).toEqual([])
+  })
+
+  it('consumes the unknown-issuer experiment without crediting a redirect or unexpected success to captured state', async () => {
+    const pingone = stubPingOne({ thirdParty: [reply(302, {}), tokenReply('unexpected-accepted-token')] })
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    await flow.runStep('external-agent', { refusal: 'unknown-iss' })
+    expect(await flow.runStep('third-party-exchange')).toMatchObject({ status: 302, refused: false, variantOutcome: 'unknown' })
+    expect(flow.captured).toEqual([])
+    const following = await flow.runStep('third-party-exchange')
+    expect(following).toMatchObject({ status: 200 })
+    expect(following).not.toHaveProperty('variant')
+    expect(flow.captured.map((token) => token.raw)).toEqual(['unexpected-accepted-token'])
+  })
+
+  it.each(['actor-token-type-access', 'no-actor-token'])('explicit %s does not borrow or consume a pending unknown-issuer pair', async (refusal) => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    const trusted = await flow.runStep('external-agent')
+    const unknown = await flow.runStep('external-agent', { refusal: 'unknown-iss' })
+    await flow.runStep('third-party-exchange', { refusal })
+    expect(pingone.thirdPartyExchange.mock.calls[0][0]).toMatchObject({ subjectToken: trusted.external.subject, actorToken: refusal === 'no-actor-token' ? undefined : trusted.external.actor })
+    expect(claims(pingone.thirdPartyExchange.mock.calls[0][0].subjectToken).iss).toBe('https://registered-issuer.example')
+    await flow.runStep('third-party-exchange')
+    expect(pingone.thirdPartyExchange.mock.calls[1][0]).toMatchObject({ subjectToken: unknown.external.subject, actorToken: unknown.external.actor })
+    expect(claims(pingone.thirdPartyExchange.mock.calls[1][0].subjectToken).iss).toBe('https://unregistered-issuer.invalid')
+  })
+
+  it('a successful normal re-mint disarms the unknown-issuer pair before the next Send', async () => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent', { refusal: 'unknown-iss' })
+    const normal = await flow.runStep('external-agent')
+    const exchanged = await flow.runStep('third-party-exchange')
+    expect(exchanged).not.toHaveProperty('variant')
+    expect(pingone.thirdPartyExchange).toHaveBeenCalledWith(expect.objectContaining({ subjectToken: normal.external.subject, actorToken: normal.external.actor }))
+    expect(claims(pingone.thirdPartyExchange.mock.calls[0][0].subjectToken).iss).toBe('https://registered-issuer.example')
+  })
+
+  it('uses own properties for fixed step IDs so a prototype-named step cannot crash the API', async () => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    const app = createApp({ realFlow: flow, runLogWrite: () => {} })
+    const response = await request(app).post('/api/flow/run').send({ step: 'constructor', overrides: { refusal: 'a' } })
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ ok: false, status: 400, response: { error: 'unsupported_real_override' } })
+  })
+
+  it.each([
+    ['before a mint', false],
+    ['after Reset', true],
+  ])('rejects a third-party variant %s locally without forwarding undefined tokens', async (_description, reset) => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    if (reset) {
+      await flow.runStep('external-agent')
+      flow.reset()
+    }
+    const result = await flow.runStep('third-party-exchange', { refusal: 'no-actor-token' })
+    expect(result).toMatchObject({ ok: false, status: 400, variantOutcome: 'unknown', response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } })
+    expect(result).not.toHaveProperty('refused')
+    expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
+  })
+
+  it('rejects a normal exchange after Reset without forwarding undefined tokens', async () => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    flow.reset()
+    const result = await flow.runStep('third-party-exchange')
+    expect(result).toMatchObject({ ok: false, status: 400, response: { error: 'missing_external_tokens' } })
+    expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
+  })
+
+  it('returns the exact sent form with credentials and every token redacted', async () => {
+    const pair = validExternalPair()
+    const mintExternalTokens = vi.fn(async () => pair)
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: 'invalid_request' }), { status: 400, headers: { 'content-type': 'application/json' } }))
+    const pingone = createPingOne({ envId: 'stub-environment', fetchImpl, externalSigner: () => { throw new Error('unused') } })
+    const flow = createRealFlow({ pingone: { ...pingone, mintExternalTokens } })
+    await flow.runStep('external-agent')
+    const result = await flow.runStep('third-party-exchange', { refusal: 'actor-token-type-access' })
+    expect(Object.fromEntries(new URLSearchParams(result.request.body))).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: '<redacted>', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+      actor_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:access_token', scope: 'mp:concierge',
+    })
+    expect(result.request.headers.Authorization).toBe('<redacted>')
+    expect(JSON.stringify(result)).not.toContain(pair.subject)
+    expect(JSON.stringify(result)).not.toContain(pair.actor)
+    expect(JSON.stringify(result)).not.toContain(Buffer.from('stub-concierge-client:stub-concierge-secret').toString('base64'))
+  })
+
+  it.each([new Error('socket closed'), new DOMException('timed out', 'TimeoutError')])('turns an exchange transport failure into a redacted Could not test reply: %s', async (error) => {
+    const pair = validExternalPair()
+    const fetchImpl = vi.fn(async () => { throw error })
+    const pingone = createPingOne({ envId: 'stub-environment', fetchImpl, externalSigner: () => { throw new Error('unused') } })
+    const flow = createRealFlow({ pingone: { ...pingone, mintExternalTokens: vi.fn(async () => pair) } })
+    const app = createApp({ realFlow: flow, runLogWrite: () => {} })
+    await flow.runStep('external-agent')
+    const response = await request(app).post('/api/flow/run').send({ step: 'third-party-exchange', overrides: { refusal: 'no-actor-token' } })
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ ok: false, status: 502, variantOutcome: 'unknown', response: { error: 'exchange_unreachable', error_description: 'The exchange could not be completed because PingOne did not answer.' } })
+    expect(JSON.stringify(response.body)).not.toContain(pair.subject)
+    expect(JSON.stringify(response.body)).not.toContain(pair.actor)
   })
 })

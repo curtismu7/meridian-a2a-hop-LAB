@@ -7,6 +7,8 @@ import { realDoorExchange, failedDoorExchange } from '../doorTrace.js'
 import { stepById } from './steps.js'
 
 const ISSUER = 'https://issuer.meridian.example' // only used to label mock tokens; real tokens carry PingOne iss
+// These OAuth errors describe a rejected token-exchange request, not a transport, client-authentication or server failure.
+const REQUEST_OAUTH_ERRORS = new Set(['invalid_request', 'invalid_grant', 'unauthorized_client', 'unsupported_grant_type', 'unsupported_token_type', 'invalid_scope', 'invalid_target'])
 
 function decode(raw) {
   try {
@@ -124,6 +126,8 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     if (stepId === 'external-agent') {
       const unknownIssuer = overrides.refusal === 'unknown-iss'
       const { subject, actor } = await getPingOne().mintExternalTokens({ aud: process.env.MERIDIAN_RESOURCE_AUD || 'meridian-api', issuer: unknownIssuer ? 'https://unregistered-issuer.invalid' : undefined })
+      // Both mint buttons replace the previous armed experiment; a normal mint restores the trusted pair.
+      state.pendingUnknownIssuer = null
       if (unknownIssuer) {
         // One-shot only: never poison the trusted generation or captured descendants.
         state.pendingUnknownIssuer = { subject, actor }
@@ -135,10 +139,15 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     }
 
     if (stepId === 'third-party-exchange') {
-      const variant = overrides.refusal || (state.pendingUnknownIssuer ? 'unknown-iss' : null)
-      const unknownPair = state.pendingUnknownIssuer
-      state.pendingUnknownIssuer = null
+      const explicit = Object.hasOwn(overrides, 'refusal')
+      // An explicit actor fault never borrows or consumes the issuer experiment.
+      const variant = explicit ? overrides.refusal : state.pendingUnknownIssuer ? 'unknown-iss' : null
+      const unknownPair = explicit ? null : state.pendingUnknownIssuer
+      if (!explicit) state.pendingUnknownIssuer = null
       const { subject, actor } = unknownPair ?? { subject: state.externalSubjectToken, actor: state.externalActorToken }
+      if (typeof subject !== 'string' || !subject || (variant !== 'no-actor-token' && (typeof actor !== 'string' || !actor))) {
+        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
+      }
       const res = await getPingOne().thirdPartyExchange({
         clientId: C('CONCIERGE'),
         clientSecret: S('CONCIERGE'),
@@ -147,9 +156,16 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         actorTokenType: variant === 'no-actor-token' ? undefined : variant === 'actor-token-type-access' ? 'urn:ietf:params:oauth:token-type:access_token' : 'urn:ietf:params:oauth:token-type:jwt',
         scope: 'mp:concierge',
       })
-      const ok = res.status < 400
-      if (!variant && res.json.access_token) capture('Third-party exchange: external agent -> domain token', res.json.access_token)
-      return { ok, step: stepId, ...(variant ? { variant, refused: !ok, outcome: ok ? 'PingOne accepted this variant; it was not refused.' : 'PingOne returned this refusal for the variant.' } : {}), status: res.status, response: res.json }
+      const accepted = res.status >= 200 && res.status < 300
+      const refused = res.status === 400 && REQUEST_OAUTH_ERRORS.has(res.json?.error)
+      const reply = res.json && typeof res.json === 'object' && !Array.isArray(res.json) ? res.json : {}
+      const ok = accepted
+      if (!variant && accepted && reply.access_token) capture('Third-party exchange: external agent -> domain token', reply.access_token)
+      const outcome = accepted ? 'PingOne accepted this variant; it was not refused.'
+        : refused ? 'PingOne refused this OAuth token-exchange request.'
+          : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
+            : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
+      return { ok, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome } : {}), status: res.status, response: reply, request: res.request }
     }
 
     if (stepId === 'concierge-decides') {
@@ -285,7 +301,7 @@ function allowedRealOverrides(stepId, overrides = {}) {
   if (Object.keys(overrides).length === 0) return true
   if (stepId === 'concierge-decides') return Object.keys(overrides).every((key) => key === 'intent') && typeof overrides.intent === 'string'
   if (stepId === 'mcp-payouts') return true // Existing Privilege-door inputs are separate from PingOne exchange overrides.
-  return Object.keys(overrides).every((key) => key === 'refusal') && (fixed[stepId] || []).includes(overrides.refusal)
+  return Object.keys(overrides).every((key) => key === 'refusal') && Object.hasOwn(fixed, stepId) && fixed[stepId].includes(overrides.refusal)
 }
 
 function realExternalSigner() {

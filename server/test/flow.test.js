@@ -51,6 +51,15 @@ describe('sign-in', () => {
 })
 
 describe('third-party exchange (external agent)', () => {
+  it('keeps the unknown-issuer Mock chip wording byte-compatible with main', async () => {
+    const res = await steps()
+    expect(res.body.steps.find((step) => step.id === 'external-agent').refusals[0]).toEqual({
+      id: 'unknown-iss',
+      label: 'Trust an issuer that was never registered',
+      expected: 'refused: unknown issuer (no trusted-issuer row for it)',
+    })
+  })
+
   it('preserves the original ordinary mint and exchange for the named unknown-issuer ID in Mock', async () => {
     await mintExternal()
     const mint = await run({ step: 'external-agent', overrides: { refusal: 'unknown-iss' } })

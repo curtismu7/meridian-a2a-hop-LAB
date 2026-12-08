@@ -1,6 +1,6 @@
 # Real refusal variants spec
 
-**Status:** draft **Owner:** curtismu7, with live verification by the coordinator
+**Status:** verified offline; draft pending coordinator live verification **Owner:** curtismu7, with live verification by the coordinator
 
 ## Goal
 The three issuer/exchange refusal buttons send their intended, server-built variants to PingOne and display its actual redacted reply. The unknown-issuer experiment is one-shot and cannot corrupt the normal chain.
@@ -10,8 +10,11 @@ The three issuer/exchange refusal buttons send their intended, server-built vari
 2. Stubbed Real `unknown-iss` signs a separate external pair with a fixed `.invalid` issuer. Minting reports that the next Send performs the exchange; that Send forwards the untrusted pair and consumes the variant. Stored and captured trusted tokens remain unchanged regardless of the reply.
 3. A subsequent normal third-party exchange uses the original trusted tokens; a previously captured token remains byte-identical.
 4. If the upstream stub accepts a variant, the UI says it was not refused and never claims the expected refusal succeeded. The HTTP response's numeric status is displayed directly.
-5. Mock behavior remains unchanged: all three variants pass named IDs. Its orchestrator translates the two third-party IDs into the original request mutations server-side, so they keep their original 400 refusals and unchanged captured-token state; the unknown-issuer ID retains its original ordinary behavior. Integration and App tests cover those requests and outcomes.
-6. Targeted regression tests fail on `origin/main`; after the fix, a fresh `npm ci && npm test`, Docker image build, and isolated Mock container health/info check pass.
+5. Mock behavior remains unchanged: all three variants pass named IDs. Its orchestrator translates the two third-party IDs into the original request mutations server-side, so they keep their original 400 refusals and unchanged captured-token state; the unknown-issuer ID retains its original ordinary behavior and main-compatible wording. Integration and App tests cover those requests and outcomes.
+6. Variant outcome is explicit: only HTTP 2xx is accepted; only HTTP 400 with a recognized request-level OAuth error is refused. Redirects, invalid-client replies, throttling, server errors, unknown errors, and transport failures say **Could not test**, never claim refusal/acceptance, and never capture a token.
+7. A pending unknown-issuer pair affects only the next ordinary Send, not either explicit third-party fault. A successful normal re-mint disarms it. Each button sends exactly one fault.
+8. The actual server-built Real exchange request is returned for display with authorization, subject/actor tokens and other credentials redacted. A missing pair is refused locally without a PingOne call, including after Reset.
+9. Targeted regression tests fail before each follow-up fix; after the fix, a fresh `npm ci && npm test`, Docker image build, and isolated Mock container health/info check pass.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.

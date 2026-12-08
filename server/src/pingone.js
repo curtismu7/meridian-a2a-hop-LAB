@@ -19,16 +19,29 @@ export function createPingOne({ envId, fetchImpl, externalSigner }) {
   const liveOrigin = new URL(authBase).origin
 
   async function tokenEndpoint(form, basicAuth) {
-    const res = await fetchImpl(`${authBase}/as/token`, {
+    const url = `${authBase}/as/token`
+    // The UI receives this redacted copy, never the request containing Basic credentials or bearer tokens.
+    const request = {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: formEncode(form),
-    })
-    const json = await res.json().catch(() => ({}))
-    return { status: res.status, json }
+      url,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: '<redacted>' },
+      body: Object.fromEntries(Object.entries(form).map(([key, value]) => [key, /(?:^|_)token$/.test(key) ? '<redacted>' : value])),
+    }
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `Basic ${basicAuth}`,
+        },
+        body: formEncode(form),
+      })
+      const body = await res.json().catch(() => ({}))
+      const json = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      return { status: res.status, json, request }
+    } catch {
+      return { status: 502, json: { error: 'exchange_unreachable', error_description: 'The exchange could not be completed because PingOne did not answer.' }, request, transportError: true }
+    }
   }
 
   const basic = (id, secret) => Buffer.from(`${id}:${secret}`).toString('base64')

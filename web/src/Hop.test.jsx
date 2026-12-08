@@ -26,7 +26,7 @@ describe('Real refusal presentation', () => {
   })
 
   it('says the variant was not refused when the upstream accepted it', () => {
-    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
+    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, variantOutcome: 'accepted', outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Not refused')
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('PingOne accepted this variant; it was not refused.')
   })
@@ -43,6 +43,16 @@ describe('Real refusal presentation', () => {
     expect(screen.getAllByText('400', { selector: '.status' })).toHaveLength(1)
     expect(document.querySelector('.tabs .status:empty')).not.toBeInTheDocument()
     expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('upstream_reply')
+  })
+
+  it.each([
+    ['Refused by PingOne', 'refused', 'PingOne refused this OAuth token-exchange request.'],
+    ['Not refused', 'accepted', 'PingOne accepted this variant; it was not refused.'],
+    ['Could not test', 'unknown', 'HTTP 503 does not establish whether PingOne refused this variant.'],
+  ])('uses the explicit %s outcome rather than inferring it from prose', (label, variantOutcome, outcome) => {
+    render(<Hop step={step} state={{ ok: false, status: 503, variantOutcome, outcome, response: { error: 'temporarily_unavailable' }, variant: 'actor-token-type-access' }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(label)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
   })
 
   it('keeps the existing object-shaped refusal status used by Mock doors', () => {
