@@ -48,6 +48,11 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
 
   const captured = []
   const state = { tokens: {}, piFlow: null }
+  let skipConciergeGeneration = 0
+  function disarmSkipConcierge() {
+    skipConciergeGeneration += 1
+    state.skipConciergeToken = null
+  }
 
   function capture(label, raw) {
     const decoded = decode(raw)
@@ -108,7 +113,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     const tokenRef = supplied.body?.token || supplied.token
     const doorExperiment = stepId !== 'mcp-payouts' || supplied.refusal ||
       (door && door !== 'meridian-payouts') || (tool && tool !== 'query_account_payouts') || (tokenRef && tokenRef !== '{token:payouts}')
-    if (doorExperiment) state.skipConciergeToken = null
+    if (doorExperiment) disarmSkipConcierge()
     const C = (n) => process.env[`MERIDIAN_${n}_CLIENT_ID`]
     const S = (n) => process.env[`MERIDIAN_${n}_CLIENT_SECRET`]
 
@@ -195,6 +200,9 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
 
     if (stepId === 'exchange-payouts') {
       const variant = overrides.refusal === 'skip-concierge' ? overrides.refusal : null
+      // A new exchange disarms the held token and prevents any earlier, still-running exchange from arming its late reply.
+      disarmSkipConcierge()
+      const generation = skipConciergeGeneration
       const person = state.tokens.person
       if (!person) return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown', outcome: 'Could not test the skip-concierge variant: sign in first.' } : {}), status: 400, response: { error: 'no_person_token', error_description: variant ? 'Sign in first so the person token can be exchanged without a concierge actor.' : 'Sign in first.' } }
       // The third-party agent token rides as actor_token (jwt type): the resource's act attribute maps
@@ -214,7 +222,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         state.tokens.payouts = reply.access_token
         capture('Exchange: concierge -> payouts', reply.access_token)
       }
-      if (variant === 'skip-concierge' && accepted && typeof reply.access_token === 'string' && reply.access_token) {
+      if (generation === skipConciergeGeneration && variant === 'skip-concierge' && accepted && typeof reply.access_token === 'string' && reply.access_token) {
         state.skipConciergeToken = reply.access_token
       }
       const outcome = accepted && variant === 'skip-concierge'
@@ -233,7 +241,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       const actorless = !doorExperiment && (!body.token || body.token === '{token:payouts}') && typeof state.skipConciergeToken === 'string'
       // Consume before any local check so a refusal or a malformed reply can never make the experiment repeat.
       const heldToken = actorless ? state.skipConciergeToken : null
-      state.skipConciergeToken = null
+      disarmSkipConcierge()
       const token = heldToken || (tokenRef ? resolveTokenRef(tokenRef) : state.tokens.payouts)
       if (!token) return { ok: false, step: stepId, status: 400, response: { error: 'no_payouts_token', error_description: 'Exchange for payouts first.' } }
       const tool = body.tool || overrides.tool || 'query_account_payouts'
@@ -277,6 +285,8 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
   }
 
   async function signInSubmit({ username, password }) {
+    // A different sign-in submission must never use the previous person's held experiment token.
+    disarmSkipConcierge()
     if (!state.piFlow) return { ok: false, error: 'no_flow' }
     const submit = await getPingOne().submitFlow({
       flowId: state.piFlow.flowId,
@@ -328,7 +338,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     state.externalSubjectToken = null
     state.externalActorToken = null
     state.pendingUnknownIssuer = null
-    state.skipConciergeToken = null
+    disarmSkipConcierge()
   }
 
   return { runStep, signInSubmit, reset, get captured() { return captured } }

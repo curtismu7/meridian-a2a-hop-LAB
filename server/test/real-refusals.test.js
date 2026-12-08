@@ -300,6 +300,68 @@ describe('stubbed Real refusal variants', () => {
   })
 
   it.each([
+    ['Reset', async (flow) => { flow.reset() }, { status: 400, response: { error: 'no_payouts_token' } }],
+    ['a new payouts exchange', async (flow) => { await flow.runStep('exchange-payouts') }, { ok: true, status: 200 }],
+  ])('a late accepted skip-concierge reply cannot arm its token after %s', async (_action, act, expected) => {
+    const person = validJWT({ sub: 'jordan.ellis' })
+    const normal = validJWT({ sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'normal-actor' } })
+    const actorless = validJWT({ sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: null } })
+    let finishLateExchange
+    const lateReply = new Promise((resolve) => { finishLateExchange = resolve })
+    process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL = 'https://door-stub.example/mcp'
+    const netguard = { fetchImpl: vi.fn(async () => new Response(JSON.stringify({ result: [] }), { status: 200 })) }
+    const pingone = {
+      ...stubPingOne(),
+      specialistExchange: vi.fn(async ({ actorToken }) => actorToken ? tokenReply(normal) : lateReply),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const flow = createRealFlow({ pingone, netguard })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    await flow.runStep('external-agent')
+    await flow.runStep('exchange-payouts')
+    const late = flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    await act(flow)
+    finishLateExchange(tokenReply(actorless))
+    await late
+    expect(await flow.runStep('mcp-payouts')).toMatchObject(expected)
+    if (_action === 'a new payouts exchange') {
+      expect(netguard.fetchImpl).toHaveBeenCalledTimes(1)
+      expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${normal}`)
+    } else expect(netguard.fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('a new sign-in submission clears the previous person\'s held skip-concierge token', async () => {
+    const person = validJWT({ sub: 'previous.person' })
+    const nextPerson = validJWT({ sub: 'next.person' })
+    const normal = validJWT({ sub: 'previous.person', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'normal-actor' } })
+    const actorless = validJWT({ sub: 'previous.person', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: null } })
+    process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL = 'https://door-stub.example/mcp'
+    const netguard = { fetchImpl: vi.fn(async () => new Response(JSON.stringify({ result: [] }), { status: 200 })) }
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(normal), tokenReply(actorless)] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const flow = createRealFlow({ pingone, netguard })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    await flow.runStep('external-agent')
+    await flow.runStep('exchange-payouts')
+    await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    pingone.exchangeCode.mockImplementation(async () => tokenReply(nextPerson))
+    expect((await flow.signInSubmit({ username: 'next-user', password: 'stub-password' })).ok).toBe(true)
+    expect(flow.captured.at(-1).raw).toBe(nextPerson)
+    expect(await flow.runStep('mcp-payouts')).toMatchObject({ ok: true, status: 200 })
+    expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${normal}`)
+  })
+
+  it.each([
     ['refused', reply(400, { error: 'invalid_request' })],
     ['could-not-test', reply(503, { error: 'temporarily_unavailable' })],
     ['accepted without a token', tokenReply('after-normal')],

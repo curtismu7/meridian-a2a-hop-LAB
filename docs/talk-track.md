@@ -24,7 +24,7 @@ by the Privilege doors - and the wrong hop is refused, on purpose, on screen.
 4. **Concierge decides** - the concierge picks the specialist (payouts) for Jordan's intent.
 5. **Exchange: concierge -> payouts** - the person token is exchanged for a specialist token:
    audience `meridian-payouts-rs`, scope `mp:payouts`, `act.sub` = `meridian-concierge`.
-   "Skip the concierge" is a two-step check. PingOne accepting that actor-less exchange is expected. The returned token is held outside the normal chain for exactly one following door Send, which shows whether the lab's own claim check stops the missing `act.sub` first or the Privilege gateway refuses it — or allows it. A new exchange, another refusal chip, or Reset discards that held token.
+   "Skip the concierge" is a two-step check. PingOne accepting that actor-less exchange is expected. The returned token is held outside the normal chain for exactly one following door Send. A truly actor-less token always stops at the lab's own claim check because `act.sub` is missing, before anything reaches the Privilege gateway. A new exchange, another refusal chip, a new sign-in, or Reset discards that held token.
 6. **Token -> MCP: query_account_payouts** - the specialist's token opens its Privilege door
    (required claims: `act.sub`, `client_id`) and calls the MCP tool. After "Skip the concierge", the first ordinary Send uses the held actor-less token once and the next Send uses the unchanged normal chain; the page and run record name whichever component replied.
    Other refusals demoed here: another specialist's token (403, not scoped); the payments door (403, no privilege for it).

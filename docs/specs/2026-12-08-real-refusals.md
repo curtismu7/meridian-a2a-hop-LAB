@@ -26,6 +26,8 @@ The four issuer/exchange refusal buttons send their intended, server-built varia
 18. Audit all six `refusals` entries in `steps.js` and report per chip whether its Real request exercises the named fault. No chip may silently run the normal exchange or a different fault.
 19. When `skip-concierge` is accepted, PingOne's expected acceptance is explained at the exchange step. Its returned token is held outside the normal chain for exactly one following door Send. That Send uses the normal local/gateway path and plainly attributes acceptance or refusal to the component that actually replied. A second door Send, any other refusal chip, a new exchange, or Reset discards the held token. The talk track describes this two-step check.
 20. An accepted variant with no `act` claim records no actor, never the previous hop's identity. Its exchange message says the concierge was skipped.
+21. Disarming also invalidates an in-flight skip-concierge exchange: after Reset or a new exchange starts, its late accepted reply cannot arm a door token. A new sign-in submission clears the held token, so a following door Send cannot use the previous person's token.
+22. An indeterminate local outcome with no door URL is headed **Could not test**, not **Refused by the lab's own claim check**. The talk track states that a truly actor-less token always stops at the lab's claim check before reaching the gateway.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.
