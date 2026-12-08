@@ -44,11 +44,10 @@ jobs:
       - name: Fail on forbidden identifiers
         run: |
           # Remove only the two documented public lab-proxy names; every other identifier stays a failure.
-          hits="$(grep -rInE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" --include='*.js' --include='*.mjs' --include='*.jsx' --include='*.json' --include='*.md' . | node -e 'const fs = require("node:fs"); const { hosts } = JSON.parse(fs.readFileSync("scripts/forbidden-allowlist.json", "utf8")); const allowed = new Set(hosts.map(({ host }) => host)); const name = /(?<![a-z0-9_-])(?:[a-z0-9-]+\.)*local\.ping-devops\.com(?![a-z0-9_-])/gi; const lines = fs.readFileSync(0, "utf8").split("\n").filter((line) => { const rest = line.replace(name, (host) => allowed.has(host.toLowerCase()) ? "" : host); return /cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2\//i.test(rest); }); process.stdout.write(lines.join("\n"));' || true)"
-          if [ -n "$hits" ]; then
-            printf '%s\n' "$hits"
-            echo "Forbidden identifier found (cross-repo import or wrong owner)"; exit 1
-          fi
+          # Only grep's no-match result is successful; filter and read/parse exceptions fail the job.
+          set -o pipefail
+          git grep -InE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" -- '*.js' '*.mjs' '*.jsx' '*.json' '*.md' ':(exclude)scripts/forbidden-filter.mjs' ':(exclude)scripts/forbidden-filter.test.mjs' | node scripts/forbidden-filter.mjs --stdin
+          node --test scripts/forbidden-filter.test.mjs
       - name: No AI attribution
         run: bash scripts/check-no-ai-attribution.sh
 

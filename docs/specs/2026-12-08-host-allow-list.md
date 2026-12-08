@@ -6,7 +6,7 @@
 Refuse foreign Host headers before any Meridian route or static file so a DNS-rebinding page cannot read captured data or start Mock/Real flows. Follow `obo-lab-LAB/server/src/safety.js` (`hostCheck`): loopback names and validated, case-insensitive `LAB_ALLOWED_HOSTS` hostnames are accepted on any incoming port.
 
 ## Acceptance criteria (each one a runnable check)
-1. Supertest requests using `127.0.0.1`, `localhost`, and their non-default ports pass; `meridian-a2a-hop.local.ping-devops.com` and configured `local.ping-devops.com:8443` names pass when configured. The compose default includes the lab-specific proxy hostname actually sent upstream by nginx.
+1. Supertest requests using `127.0.0.1`, `localhost`, `[::1]`, and their non-default ports pass; the lab-specific proxy name is always allowed, including when `LAB_ALLOWED_HOSTS` adds only a custom hostname. Bracket suffixes, bracketed DNS/IPv4 names, and unterminated brackets get 403.
 2. `evil.example` receives 403 `bad_host` on `GET /api/flow/captured`, `POST /api/flow/run`, and `/`; adding `X-Forwarded-Host` does not change that. Every case fails without the middleware and passes with it.
 3. In Real mode with an injected stub flow, an evil Host cannot read captures or invoke `runStep`; an allowed proxy Host can use the stubbed route. No tenant call is made.
 4. Fresh `npm ci && npm test` and a Docker build pass. A disposable container on `127.0.0.1:7721` proves loopback, proxy/configured Hosts, health, and foreign-Host 403 behavior. Port 7720 and its existing container are untouched.
@@ -15,7 +15,7 @@ Refuse foreign Host headers before any Meridian route or static file so a DNS-re
 ## Unhappy paths
 - Missing or foreign Host: fail closed with 403 before body parsing, flow execution, or static serving.
 - Hostname case and ports: normalize case and ignore ports; validate configured names at request time.
-- Malformed `LAB_ALLOWED_HOSTS`: reject it rather than accepting a foreign name; cover with a unit check.
+- Malformed `LAB_ALLOWED_HOSTS` entries (URLs or `name:port`) are logged once per app instance and ignored. Valid configured names, the proxy name, loopback, and health remain available; no malformed entry authorizes a foreign Host.
 - Forged forwarding header: Host is the sole allow-list source; never trust `X-Forwarded-Host`.
 - Upstream unavailable: out of scope; injected Real-flow stubs prove no flow is entered for a rejected request.
 

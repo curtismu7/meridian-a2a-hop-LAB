@@ -16,7 +16,7 @@
     "dev": "npm run dev -w server & npm run dev -w web",
     "prestart": "node scripts/shelf-register.mjs",
     "start": "node scripts/start.mjs",
-    "test": "npm test -w server && npm test -w web",
+    "test": "npm test -w server && npm test -w web && node --test scripts/forbidden-filter.test.mjs",
     "build": "npm run build -w web",
     "doctor": "node scripts/doctor.mjs",
     "prepare": "git config core.hooksPath .githooks || true",

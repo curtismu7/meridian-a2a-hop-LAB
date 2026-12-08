@@ -56,11 +56,35 @@ describe('Host header allow-list', () => {
     expect(res.status).toBe(403)
   })
 
-  it('does not skip validation of a malformed configured entry for an otherwise allowed Host', async () => {
-    process.env.LAB_ALLOWED_HOSTS = 'https://evil.example'
-    const res = await request(createApp()).get('/api/health').set('Host', '127.0.0.1:7720')
+  it.each(['[::1]evil.example', '[localhost]', '[127.0.0.1x'])('rejects malformed bracket authority %s', async (host) => {
+    const res = await request(createApp()).get('/api/health').set('Host', host)
     expect(res.status).toBe(403)
     expect(res.body.error).toBe('bad_host')
+  })
+
+  it('keeps the lab-proxy Host allowed when the configured names are overridden', async () => {
+    process.env.LAB_ALLOWED_HOSTS = 'custom.example'
+    const app = createApp()
+    expect((await request(app).get('/api/health').set('Host', `${PROXY_HOST}:7720`)).status).toBe(200)
+    expect((await request(app).get('/api/health').set('Host', 'custom.example')).status).toBe(200)
+  })
+
+  it('logs and ignores each malformed entry without blocking loopback or a valid custom Host', async () => {
+    process.env.LAB_ALLOWED_HOSTS = 'https://evil.example, custom.example, name:port'
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const app = createApp()
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('https://evil.example'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('name:port'))
+      expect((await request(app).get('/api/health').set('Host', '127.0.0.1:7720')).status).toBe(200)
+      expect((await request(app).get('/api/health').set('Host', 'custom.example')).status).toBe(200)
+      expect((await request(app).get('/api/health').set('Host', 'evil.example')).status).toBe(403)
+      await request(app).get('/api/health').set('Host', '127.0.0.1:7720')
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('docker-compose supplies the Host that the shared lab-proxy sends to this lab', () => {

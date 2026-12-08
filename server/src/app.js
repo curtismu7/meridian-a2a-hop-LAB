@@ -20,12 +20,16 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   // DNS-rebinding defence, matching obo-lab-LAB's hostCheck: only Host counts, never X-Forwarded-Host.
   const loopbackHost = (host) => host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)
   const validHost = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i
+  const extra = new Set(['meridian-a2a-hop.local.ping-devops.com'])
+  for (const host of String(process.env.LAB_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)) {
+    if (validHost.test(host)) extra.add(host)
+    else console.warn(`[meridian-a2a-hop] ignoring invalid LAB_ALLOWED_HOSTS entry: ${host}`)
+  }
   app.use((req, res, next) => {
     const raw = String(req.headers.host || '').toLowerCase()
-    const host = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.replace(/:\d+$/, '')
-    const extra = String(process.env.LAB_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
-    const validExtra = extra.every((h) => validHost.test(h))
-    if (!validExtra || (!loopbackHost(host) && (!validHost.test(host) || !extra.includes(host)))) {
+    const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(raw)
+    const host = bracketed ? bracketed[1] : /^[^[\]]+(?::\d+)?$/.test(raw) ? raw.replace(/:\d+$/, '') : ''
+    if ((bracketed ? host !== '::1' : !loopbackHost(host)) && (!validHost.test(host) || !extra.has(host))) {
       return res.status(403).json({ error: 'bad_host', message: 'Host must be loopback or on LAB_ALLOWED_HOSTS' })
     }
     next()
