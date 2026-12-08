@@ -8,4 +8,4 @@
   color: var(--console-text);
   box-shadow: inset 3px 0 var(--console-link);
 }
-[data-testid="preparation-view"] .agentcol__suggest { margin: 10px 12px 0; }
+[data-testid="preparation-view"] .agentcol__suggest { width: 100%; box-sizing: border-box; margin: 10px 0 0; }

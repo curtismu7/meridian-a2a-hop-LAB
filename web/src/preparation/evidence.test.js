@@ -3,9 +3,9 @@ import { evidenceForTrace, replyForAction, redactedTokens } from './evidence.js'
 
 const categories = [{ prompts: [{ id: 'recent-payouts', intent: 'Show my recent payouts', run: { step: 'concierge-decides' } }] }]
 const trace = [
-  { id: 's1', at: '2026-12-08T10:00:00Z', hopId: 'sign-in', status: 'completed', detail: { status: 200 } },
-  { id: 'd1', at: '2026-12-08T10:00:01Z', hopId: 'concierge-decides', status: 'completed', detail: { decision: { matched: true, specialist: 'meridian-payouts', tool: 'query_account_payouts' } } },
-  { id: 'm1', at: '2026-12-08T10:00:02Z', hopId: 'mcp-payouts', status: 'completed', detail: { status: 200, result: { status: 200, rows: 2 }, gatewayContacted: false, resultSource: 'local-backends', note: 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.' } },
+  { id: 's1', at: '2026-12-08T10:00:00Z', hopId: 'sign-in', status: 'completed', detail: { request: { method: 'POST', grant_type: 'password', redacted: true }, response: { status: 200 } } },
+  { id: 'd1', at: '2026-12-08T10:00:01Z', hopId: 'concierge-decides', status: 'completed', detail: { request: { method: 'LOCAL', purpose: 'Deterministic concierge routing' }, decision: { matched: true, specialist: 'meridian-payouts', tool: 'query_account_payouts' } } },
+  { id: 'm1', at: '2026-12-08T10:00:02Z', hopId: 'mcp-payouts', status: 'completed', detail: { request: { method: 'POST', tool: 'query_account_payouts', arguments: { pageSize: 5 } }, response: { status: 200 }, result: { status: 200, rows: 2 }, gatewayContacted: false, resultSource: 'local-backends', note: 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.' } },
 ]
 const data = { source: 'mock', runId: 'g1', hops: [{ id: 'delegation-chain', n: 7, title: 'Delegation chain', actors: [] }], trace, promptCategories: categories, tokens: [{ id: 'captured-1', hopId: 'sign-in', label: 'Sign in', redacted: true, raw: null, claims: { sub: 'jordan', act: { sub: 'agent' }, scope: 'payouts.read' } }] }
 
@@ -18,8 +18,10 @@ describe('Console evidence projection', () => {
     expect(hops[2].note).toMatch(/nothing was sent to the gateway/)
     expect(hops[2].decision).toBeUndefined()
     expect(JSON.stringify(hops)).not.toContain('eyJ')
-    expect(hops[2].request.text).toBe('POST /api/console-data/run · fixed preset hop: mcp-payouts')
-    expect(hops[0].request.text).toBe('POST /api/console-data/run · fixed preset hop: sign-in')
+    expect(hops[2].request).toMatchObject({ method: 'POST', body: { method: 'POST', tool: 'query_account_payouts', arguments: { pageSize: 5 } } })
+    expect(hops[1].request).toMatchObject({ method: 'LOCAL', text: 'Deterministic concierge routing' })
+    expect(hops[0].request.body).toEqual({ method: 'POST', grant_type: 'password', redacted: true })
+    expect(JSON.stringify(hops)).not.toContain('/api/console-data/run')
   })
 
   it('distinguishes a local denial, an unreachable door, waiting sign-in and no-specialist routing', () => {

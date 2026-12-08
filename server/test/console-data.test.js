@@ -4,7 +4,7 @@ import { createApp } from '../src/app.js'
 const { createFlow: createMockFlow } = await vi.importActual('../src/flow/orchestrator.js')
 import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
 import { CONSOLE_PRESETS } from '../src/consoleActions.js'
-import { createRunLog, observeStep, doorReplyOutcome } from '../src/runLog.js'
+import { createRunLog, observeStep, observeSignIn, doorReplyOutcome } from '../src/runLog.js'
 import { mockRun } from '../src/recordingSupport.js'
 const STEP_IDS = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts', 'delegation-chain']
 const REAL_ENV = {
@@ -131,6 +131,67 @@ describe('Console data: current Mock run', () => {
     expect(serialized).not.toContain('{person_password}')
   })
 
+  it('1: attaches only the matching bounded redacted tokens to each trace entry', async () => {
+    await toDoor()
+    const data = (await consoleData()).body
+    expect(data.trace).toHaveLength(5)
+    for (const hopId of ['sign-in', 'third-party-exchange', 'exchange-payouts']) {
+      const entry = data.trace.findLast((item) => item.hopId === hopId)
+      expect(entry.tokens).toHaveLength(1)
+      expect(entry.tokens[0]).toMatchObject({ hopId, redacted: true, raw: null })
+      const active = data.tokens.find((token) => token.hopId === hopId)
+      expect(entry.tokens[0]).toEqual({ ...active, id: `${entry.id}-${hopId}` })
+    }
+    for (const hopId of ['external-agent', 'concierge-decides']) expect(data.trace.find((item) => item.hopId === hopId).tokens).toEqual([])
+    const raw = (await request(app).get('/api/flow/captured')).body.tokens.map((token) => token.raw)
+    expect(JSON.stringify(data.trace)).not.toContain(raw[0])
+  })
+
+  it('6: shows the actual safe exchange request and status, never the Console wrapper call', async () => {
+    await toDoor()
+    const data = (await consoleData()).body
+    const exchange = data.trace.find((entry) => entry.hopId === 'third-party-exchange')
+    expect(exchange.detail.request).toMatchObject({ method: 'POST', grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<redacted>', actor_token: '<redacted>' })
+    expect(exchange.detail.response).toMatchObject({ status: 200 })
+    expect(data.trace.find((entry) => entry.hopId === 'external-agent').detail.renewsChain).toBeUndefined()
+    expect(JSON.stringify(data)).not.toContain('/api/console-data/run.mock-')
+    expect(exchange.detail.request).toHaveProperty('audience', 'meridian-concierge')
+    expect(data.trace.find((entry) => entry.hopId === 'exchange-payouts').detail.request).not.toHaveProperty('actor_token')
+    expect(data.trace.find((entry) => entry.hopId === 'exchange-payouts').detail.request).toHaveProperty('audience', 'meridian-payouts-rs')
+    const serialized = JSON.stringify(data.trace)
+    expect(serialized).not.toContain('client_secret')
+    expect(serialized).not.toContain('https://auth.pingone.test')
+  })
+
+  it('6: projects the omitted Mock actor fields as actually absent', async () => {
+    await request(app).post('/api/console-data/run').send({ presetId: 'no-actor-token' })
+    const data = (await consoleData()).body
+    const guard = data.trace.at(-1)
+    expect(guard.hopId).toBe('third-party-exchange')
+    expect(guard.status).toBe('refused')
+    expect(guard.detail.request).not.toHaveProperty('actor_token')
+    expect(guard.detail.request).not.toHaveProperty('actor_token_type')
+    expect(guard.detail.request).toMatchObject({ subject_token: '<redacted>', audience: 'meridian-concierge' })
+  })
+
+  it('6: bounds actual MCP arguments without copying free-form or credential-shaped values', () => {
+    for (const source of ['mock', 'real']) {
+      const data = buildConsoleData({ source, workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'step-1', source, stepId: 'mcp-payouts', result: { ok: true, step: 'mcp-payouts', status: 200, request: { body: { tool: 'query_account_payouts', arguments: { pageSize: 10, guest: 'raw-credential', reference: RAW } } } } }] })
+      expect(data.trace[0].detail.request.arguments).toEqual({ pageSize: 10 })
+      expect(JSON.stringify(data)).not.toContain(RAW)
+      expect(JSON.stringify(data)).not.toContain('raw-credential')
+    }
+    const defaults = (runs) => buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs }).trace[0].detail.request.arguments
+    expect(defaults([{ id: 'step-1', source: 'mock', stepId: 'mcp-payouts', result: { ok: false, step: 'mcp-payouts', response: {} }, overrides: { arguments: { amount: RAW } } }])).toEqual({ pageSize: 5 })
+    expect(defaults([{ id: 'step-1', source: 'mock', stepId: 'mcp-payouts', result: { ok: false, step: 'mcp-payouts', response: {} }, overrides: { tool: 'take_guest_payment', arguments: { amount: 12.5, reference: RAW } } }])).toEqual({ amount: 12.5, currency: 'USD' })
+  })
+
+  it('6: uses the received door status for an unreadable Real tool reply, not a guessed allowed status', () => {
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: '1', source: 'real', stepId: 'mcp-payouts', result: { ok: false, step: 'mcp-payouts', status: 503, response: { error: 'unavailable' }, gatewayTrace: [{ status: 503, trace: { source: 'real' } }] } }] })
+    expect(data.trace[0]).toMatchObject({ status: 'unclear', detail: { request: { method: 'POST', tool: 'query_account_payouts', arguments: { pageSize: 5 } }, response: { status: 503 } } })
+    expect(data.trace[0].detail.response.access_token).toBeUndefined()
+  })
+
   it('marks an actual refusal at its hop and never lights the downstream delegation hop', async () => {
     await toDoor()
     await run({ step: 'mcp-payouts', overrides: { body: { door: 'meridian-payouts', token: '{token:person}', tool: 'query_account_payouts', arguments: {} } } })
@@ -143,12 +204,16 @@ describe('Console data: current Mock run', () => {
 
   it('Reset and mode changes never expose stale run data', async () => {
     Object.assign(process.env, REAL_ENV)
-    await run({ step: 'sign-in' })
-    expect((await consoleData()).body.trace).toHaveLength(1)
+    await toDoor()
+    expect((await consoleData()).body.trace).toHaveLength(5)
     expect((await request(app).post('/api/mode').send({ mode: 'real' })).status).toBe(200)
     expect((await consoleData()).body).toMatchObject({ source: 'real', trace: [], tokens: [] })
     expect((await request(app).post('/api/mode').send({ mode: 'mock' })).status).toBe(200)
-    expect((await consoleData()).body.trace).toHaveLength(1)
+    const invalidated = (await consoleData()).body
+    expect(invalidated.trace.map((entry) => entry.hopId)).toEqual(['sign-in'])
+    expect(invalidated.trace[0].status).toBe('unclear')
+    expect(invalidated.hops.filter((hop) => hop.id !== 'sign-in').every((hop) => hop.status === 'not-run')).toBe(true)
+    expect(invalidated.tokens).toEqual([])
     await request(app).post('/api/flow/reset')
     expect((await consoleData()).body).toMatchObject({ trace: [], tokens: [] })
   })
@@ -236,6 +301,12 @@ describe('Console data: current Mock run', () => {
     const afterCaptures = (await request(app).get('/api/flow/captured')).body
     expect(afterCaptures.tokens.slice(0, captures.tokens.length)).toEqual(captures.tokens)
     expect(afterCaptures.tokens.slice(captures.tokens.length).map((token) => token.label)).toEqual(['Third-party exchange: external agent -> domain token'])
+    expect(res.body.data.trace.filter((entry) => entry.hopId === 'third-party-exchange')).toHaveLength(2)
+    const tokenTraces = res.body.data.trace.filter((entry) => entry.tokens.length)
+    expect(tokenTraces.map((entry) => entry.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts', 'third-party-exchange'])
+    for (const entry of tokenTraces) expect(entry.tokens[0].id).toBe(`${entry.id}-${entry.hopId}`)
+    expect(tokenTraces[1].tokens[0].id).not.toBe(tokenTraces[3].tokens[0].id)
+    expect(tokenTraces.at(-1).tokens[0]).toEqual({ ...res.body.data.tokens.find((token) => token.hopId === 'third-party-exchange'), id: tokenTraces.at(-1).tokens[0].id })
   })
 
   it('refuses an unknown, foreign-mode, or malformed preset ID without executing anything', async () => {
@@ -270,8 +341,9 @@ describe('Console data boundary cases', () => {
     expect(serialized).not.toContain('opaque-credential')
     expect(data.tokens[0].claims.session_id).toBeUndefined()
     expect(data.tokens).toHaveLength(1)
-    expect(data.trace[0].detail).toEqual({})
-    expect(data.trace[0].detail.request).toBeUndefined()
+    expect(data.trace[0]).toMatchObject({ hopId: 'sign-in', status: 'completed' })
+    expect(data.trace[0].detail).toMatchObject({ request: { grant_type: 'password', redacted: true } })
+    expect(data.trace[0].detail.response).toBeUndefined()
   })
 
   it('1: exposes only typed, bounded token claims and never deep-copies nested values', () => {
@@ -312,6 +384,7 @@ describe('Console data boundary cases', () => {
     expect(data.hops.find((hop) => hop.id === 'sign-in').status).toBe('awaiting-input')
     expect(data.hops.find((hop) => hop.id === 'mcp-payouts')).toMatchObject({ status: 'refused', reason: 'The door returned an error for this tool call.' })
     expect(data.trace[1].status).toBe('refused')
+    expect(data.trace[1].reason).toBe('The door returned an error for this tool call.')
     expect(JSON.stringify(data)).not.toContain('flow-stub')
     expect(JSON.stringify(data)).not.toContain('Stub policy refusal')
   })
@@ -435,6 +508,29 @@ describe('Console data boundary cases', () => {
     }
   })
 
+  it.each([429, 500, 503])('3: exchange HTTP %s is an unclear upstream failure, not a refusal', (status) => {
+    for (const source of ['mock', 'real']) {
+      const result = { ok: false, step: 'third-party-exchange', status, response: { error: 'upstream_failure' } }
+      const data = buildConsoleData({ source, workspaceId: 'default', steps: [{ id: 'third-party-exchange', n: 3, title: 'Exchange', actors: [] }], runs: [{ id: '1', source, stepId: 'third-party-exchange', result }] })
+      expect(data.trace[0].status).toBe('unclear')
+      expect(observeStep({ source, stepId: 'third-party-exchange', result })[0].outcome).toBe('info')
+    }
+  })
+
+  it('3: Mock and Real sign-in HTTP 5xx are failures rather than refusals', async () => {
+    const engine = createMockFlow()
+    engine.runStep = async (step) => ({ ok: false, step, status: 500, response: { error: 'server_error' } })
+    app = createApp({ flow: engine, runLogWrite: () => {}, runObsReaders: [] })
+    const mock = await run({ step: 'sign-in' })
+    expect(mock.body.status).toBe(500)
+    expect((await consoleData()).body.trace[0].status).toBe('unclear')
+    const result = { ok: false, step: 'sign-in', status: 500, response: { error: 'server_error' } }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }], runs: [{ id: '1', source: 'real', stepId: 'sign-in', result }] })
+    expect(data.trace[0].status).toBe('unclear')
+    expect(observeSignIn({ source: 'real', outcome: result })[0].outcome).toBe('info')
+    expect(observeStep({ source: 'mock', stepId: 'sign-in', result })[0]).toMatchObject({ outcome: 'info', message: expect.stringMatching(/no refusal was reported/i) })
+  })
+
   it('6: Mock never exposes the removed stale-state branch while Real still renews descendants', async () => {
     for (let n = 0; n < 2; n++) {
       expect((await run({ step: 'external-agent' })).body.renewsChain).toBeUndefined()
@@ -466,6 +562,13 @@ describe('Console data boundary cases', () => {
     const renewed = await realFlow.runStep('exchange-payouts')
     expect(renewed.status).toBe(200)
     expect(exchange.actorToken).toBe(RAW)
+  })
+
+  it.each([404, 429, 500, 503])('2/3: Real door HTTP %s has no reported refusal', (status) => {
+    const result = { ok: false, step: 'mcp-payouts', status, response: {}, gatewayTrace: [{ status, trace: { source: 'real', response: { status } } }] }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: '1', source: 'real', stepId: 'mcp-payouts', result }] })
+    expect(data.trace[0]).toMatchObject({ status: 'unclear', detail: { gatewayContacted: true, resultSource: 'gateway' } })
+    expect(observeStep({ source: 'real', stepId: 'mcp-payouts', result })[0]).toMatchObject({ outcome: 'info', message: expect.stringMatching(/no reported permit or refusal|unavailable|failure/i) })
   })
 
   it('6-7: distinguishes a lab pre-check, local fallback and actual gateway call', () => {
@@ -536,6 +639,56 @@ describe('Console data boundary cases', () => {
     expect(JSON.stringify(refused)).not.toContain('do-not-echo')
   })
 
+  it('6: projects each known hop request and safe received status without revealing credential-shaped fields', () => {
+    const runs = [
+      { id: '1', source: 'real', stepId: 'sign-in', result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } },
+      { id: '2', source: 'real', stepId: 'external-agent', result: { ok: true, step: 'external-agent', status: 200, response: {}, renewsChain: true } },
+      { id: '3', source: 'real', stepId: 'third-party-exchange', result: { ok: true, step: 'third-party-exchange', status: 200, response: { access_token: RAW } } },
+      { id: '4', source: 'real', stepId: 'concierge-decides', result: { ok: true, step: 'concierge-decides', decision: { specialty: 'Payouts', tool: 'query_account_payouts' } } },
+      { id: '5', source: 'real', stepId: 'exchange-payouts', result: { ok: true, step: 'exchange-payouts', status: 401, response: { error: 'invalid_token' }, actorTokenPresent: true } },
+    ]
+    const steps = runs.map((run, n) => ({ id: run.stepId, n: n + 1, title: run.stepId, actors: [] }))
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps, runs })
+    expect(data.trace.map((entry) => entry.detail.request)).toEqual([
+      { method: 'GET', purpose: 'pi.flow sign-in' },
+      { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' },
+      { method: 'POST', grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', subject_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', actor_token: '<redacted>', scope: 'mp:concierge' },
+      { method: 'LOCAL', purpose: 'Deterministic concierge routing', intent: 'Show my recent payouts' },
+      { method: 'POST', grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token_type: 'urn:ietf:params:oauth:token-type:access_token', subject_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', actor_token: '<redacted>', scope: 'mp:payouts' },
+    ])
+    expect(data.trace.map((entry) => entry.detail.response)).toEqual([{ status: 200 }, { status: 200, renewedGeneration: true }, { status: 200 }, undefined, { status: 401 }])
+    expect(JSON.stringify(data)).not.toContain(RAW)
+  })
+
+  it('4: does not restore descendants after a mode-invalidated Mock credential or an unrelated empty group', () => {
+    const log = createRunLog({ write: () => {} })
+    log.recordStep({ source: 'mock', stepId: 'sign-in', result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } })
+    log.recordStep({ source: 'mock', stepId: 'exchange-payouts', result: { ok: true, step: 'exchange-payouts', status: 200, response: { access_token: 'descendant' } } })
+    log.invalidateCredentials()
+    const invalidated = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }, { id: 'exchange-payouts', n: 5, title: 'Exchange', actors: [] }], runs: log.stepsForSource('mock') })
+    expect(invalidated.trace.map((entry) => entry.hopId)).toEqual(['sign-in'])
+    expect(invalidated.trace[0].status).toBe('unclear')
+    expect(invalidated.hops[1].status).toBe('not-run')
+
+    log.recordStep({ source: 'mock', stepId: 'concierge-decides', result: { ok: true, step: 'concierge-decides' } })
+    const differentRun = log.stepsForSource('mock')
+    expect(buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'concierge-decides', n: 4, title: 'Route', actors: [] }], runs: differentRun }).trace.at(-1).hopId).toBe('concierge-decides')
+    expect(buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'concierge-decides', n: 4, title: 'Route', actors: [] }], runs: { ...differentRun, entries: [] } }).trace).toEqual([])
+  })
+
+  it('4: restores only the current run when older failed journal entries preceded it', () => {
+    const log = createRunLog({ write: () => {} })
+    log.recordStep({ source: 'mock', stepId: 'exchange-payouts', result: { ok: false, step: 'exchange-payouts', status: 401, response: { error: 'old_failure' } } })
+    log.recordStep({ source: 'mock', stepId: 'sign-in', result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } }, newTokens: [] })
+    expect(log.stepsForSource('mock').entries.map((entry) => entry.stepId)).toEqual(['sign-in'])
+    log.recordStep({ source: 'real', stepId: 'sign-in', result: { ok: true, step: 'sign-in', status: 200, piFlow: { id: 'stub' } } })
+    log.recordStep({ source: 'real', stepId: 'sign-in', result: { ok: false, step: 'sign-in', status: 401, response: { error: 'invalid_credentials' } } })
+    log.recordStep({ source: 'real', stepId: 'sign-in', result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } }, newTokens: [] })
+    const current = log.stepsForSource('real').entries
+    expect(current.map((entry) => [entry.stepId, entry.result.status])).toEqual([['sign-in', 200]])
+    expect(current[0].newTokens).toEqual([])
+  })
+
   it('returns no execution for an unknown, foreign-mode or malformed journal entry', () => {
     const data = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }], runs: [null, { source: 'real', stepId: 'sign-in', result: {} }, { source: 'mock', stepId: 'invented', result: {} }, { source: 'mock', stepId: 'sign-in', result: null }] })
     expect(data.hops[0].status).toBe('not-run')
@@ -543,6 +696,45 @@ describe('Console data boundary cases', () => {
     expect(data.tokens).toEqual([])
   })
 })
+
+describe('Real exchange request evidence', () => {
+  it.each([true, false])('projects actor presence without exposing an external actor token (actor=%s)', async (hasActor) => {
+    const { createRealFlow } = await import('../src/flow/realFlow.js')
+    const pingone = {
+      async openFlow() { return { status: 200, flow: { id: 'flow-stub', status: 'USERNAME_PASSWORD_REQUIRED' }, cookies: [], codeVerifier: 'test-verifier' } },
+      async submitFlow() { return { status: 200, flow: { id: 'flow-stub', status: 'COMPLETED' }, cookies: [] } },
+      async resumeFlow() { return { status: 200, code: 'test-code' } },
+      async exchangeCode() { return { status: 200, json: { access_token: 'person-private', token_type: 'Bearer' } } },
+      async mintExternalTokens() {
+        const { signJwt, createKeys } = await import('../../stub-issuer/keys.mjs')
+        const keys = createKeys()
+        const actor = hasActor ? await signJwt({ externalActorPrivate: 'external-actor-private' }, keys, 'https://agents.northbridge.example') : null
+        return { subject: 'external-subject-private', actor }
+      },
+      async specialistExchange({ actorToken }) {
+        expect(Boolean(actorToken)).toBe(hasActor)
+        return { status: 200, json: { access_token: 'payouts-private' } }
+      },
+    }
+    const realFlow = createRealFlow({ pingone, netguard: { fetchImpl: async () => { throw new Error('not allowed in the stubbed test') } } })
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    await run({ step: 'sign-in' })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    await run({ step: 'external-agent' })
+    expect((await run({ step: 'exchange-payouts' })).status).toBe(200)
+    const entry = (await consoleData()).body.trace.at(-1)
+    expect(entry.hopId).toBe('exchange-payouts')
+    if (hasActor) expect(entry.detail.request).toMatchObject({ actor_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt' })
+    else {
+      expect(entry.detail.request).not.toHaveProperty('actor_token')
+      expect(entry.detail.request).not.toHaveProperty('actor_token_type')
+    }
+    expect(JSON.stringify(entry)).not.toContain(actorTokenPrivate(hasActor))
+  })
+})
+
+function actorTokenPrivate(hasActor) { return hasActor ? 'external-actor-private' : 'external-subject-private' }
 
 describe('Real flow renewals with a fully stubbed PingOne client', () => {
   it('does not reuse prior-run descendants after a second completed sign-in', async () => {
@@ -1035,7 +1227,7 @@ describe('Console data: same adapter over stubbed Real steps', () => {
     const data = (await consoleData()).body
     expect(data.hops.find((hop) => hop.id === 'third-party-exchange')).toMatchObject({ status: 'refused', reason: 'The token exchange was refused (HTTP 403).' })
     expect(data.tokens).toEqual([])
-    expect(data.trace.at(-1).detail.response).toBeUndefined()
+    expect(data.trace.at(-1).detail.response).toEqual({ status: 403 })
     expect(JSON.stringify(data)).not.toContain('Stub policy refused the exchange')
   })
 })

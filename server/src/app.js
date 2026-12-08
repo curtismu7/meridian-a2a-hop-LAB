@@ -21,7 +21,7 @@ import { mockRun, evidenceForTrace } from './recordingSupport.js'
 // runLog / runLogWrite: the run's decision log and where its one-line-per-decision output goes (stdout by default). runObsReaders: the
 // log readers for a Real record (readersFromEnv() by default: Elasticsearch with a read-only key, nothing else unless opted in).
 // realFlow: replaces the Real flow (the tests inject a fake, since the real one needs a live PingOne tenant).
-export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, realFlow: injectedRealFlow, recordingConfig: injectedRecordingConfig = recordingConfig, mockTwin = mockRun, replay = loadRecordings({ dir: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../recordings'), labVersion: packageInfo.version }) } = {}) {
+export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, flow: injectedMockFlow, realFlow: injectedRealFlow, recordingConfig: injectedRecordingConfig = recordingConfig, mockTwin = mockRun, replay = loadRecordings({ dir: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../recordings'), labVersion: packageInfo.version }) } = {}) {
   const app = express()
   app.disable('x-powered-by')
   // DNS-rebinding defence, matching obo-lab-LAB's hostCheck: only Host counts, never X-Forwarded-Host.
@@ -57,7 +57,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       return origins
     },
   })
-  const flow = createFlow()
+  const flow = injectedMockFlow ?? createFlow()
   const realFlow = injectedRealFlow ?? createRealFlow({ netguard })
   const runLog = injectedRunLog ?? createRunLog({ write: runLogWrite })
   // The synchronous shared scrubber receives an already-built deterministic Mock
@@ -205,7 +205,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
     if (!current()) return { cancelled: true }
     const entry = step === 'sign-in' ? recordSignIn({ source, result, workspaceId, before })
-      : runLog.recordStep({ source, stepId: step, result, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+      : runLog.recordStep({ source, stepId: step, result, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
     return { ...result, entry }
   }

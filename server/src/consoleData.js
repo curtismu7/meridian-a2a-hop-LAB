@@ -120,11 +120,16 @@ function refusalReason(result) {
 
 export function consoleOutcome(result) {
   if (result?.piFlow || result?.needsMore) return 'awaiting-input'
+  // Mode changes deliberately null the credential while retaining this reply.
+  // Without its token, the old sign-in is not a valid current generation.
+  if (result?.step === 'sign-in' && result.ok === true && result.status === 200 && !result.response?.access_token) return 'unclear'
   if (result?.step === 'mcp-payouts' && (result.trace?.source === 'real' || result.gatewayTrace?.[0]?.trace?.source === 'real')) {
     const exchange = result.gatewayTrace[0]
     if (!exchange || exchange.trace?.response === null || exchange?.status === null || typeof exchange?.status !== 'number') return 'unclear'
     return { allowed: 'completed', refused: 'refused', info: 'unclear' }[doorReplyOutcome(exchange.status, result.response)]
   }
+  if (upstreamFailure(result.status)) return 'unclear'
+  if (result?.step === 'mcp-payouts' && result?.response?.error === 'door_unreachable') return 'unclear'
   if (result?.refused || result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return 'refused'
   return 'completed'
 }
@@ -139,6 +144,11 @@ export function consoleReason(result) {
   }
   if (outcome === 'unclear') {
     if (result?.gatewayTrace?.[0] && (result.gatewayTrace[0].trace?.response === null || typeof result.gatewayTrace[0].status !== 'number')) return 'The call to the door did not complete, so there is no reply to show.'
+    if (upstreamFailure(result.status) || upstreamFailure(result.gatewayTrace?.[0]?.status)) {
+      if (result?.step === 'mcp-payouts') return `The door was unavailable or busy (HTTP ${Number.isInteger(result.gatewayTrace?.[0]?.status) ? result.gatewayTrace[0].status : result.status}). No permit or refusal was reported.`
+      return `${result?.step === 'sign-in' ? 'Sign-in' : 'The upstream token exchange'} failed (HTTP ${Number.isInteger(result.status) ? result.status : 'unknown'}); this was not a reported refusal.`
+    }
+    if (result?.step === 'mcp-payouts' && Number.isInteger(result.gatewayTrace?.[0]?.status)) return `The door returned HTTP ${result.gatewayTrace[0].status}; no permit or refusal was reported.`
     return 'The door reply was not a readable, successful JSON-RPC tool result.'
   }
   return null
@@ -192,13 +202,84 @@ export function consoleDetail(result) {
   return detail
 }
 
+const upstreamFailure = (status) => Number.isInteger(status) && (status === 408 || status === 429 || status >= 500)
+
+const statusReply = (result) => Number.isInteger(result.status) && result.status >= 100 && result.status <= 599 ? { status: result.status } : {}
+
+// Public descriptions of the exchange the lab really makes, reconstructed from a fixed
+// allowlist. Neither the Console wrapper action nor the gateway trace is an unguarded
+// request/response source; upstream URLs, credentials and prose stay out of this path.
+const exchangeShape = (specialist, source) => ({
+  method: 'POST',
+  grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+  subject_token_type: specialist ? 'urn:ietf:params:oauth:token-type:access_token' : 'urn:ietf:params:oauth:token-type:jwt',
+  subject_token: '<redacted>',
+  // Mock's specialist exchange is person -> resource without an external actor.
+  ...(specialist && source === 'mock' ? {} : { actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', actor_token: '<redacted>' }),
+  ...(source === 'mock' ? { audience: specialist ? 'meridian-payouts-rs' : 'meridian-concierge' } : {}),
+  scope: specialist ? 'mp:payouts' : 'mp:concierge',
+})
+
+function safeArguments(value, tool) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return tool === 'query_account_payouts' ? { pageSize: 5 } : {}
+  if (tool === 'take_guest_payment') return typeof value.amount === 'number' && Number.isFinite(value.amount) ? { amount: value.amount, currency: 'USD' } : {}
+  const size = typeof value.pageSize === 'number' && Number.isInteger(value.pageSize) && value.pageSize >= 1 && value.pageSize <= 20 ? value.pageSize : 5
+  return { pageSize: size }
+}
+
+function consoleRequest(stepId, source, result, overrides = {}) {
+  if (stepId === 'sign-in') return source === 'mock'
+    ? { method: 'POST', grant_type: 'password', redacted: true }
+    : { method: 'GET', purpose: 'pi.flow sign-in' }
+  if (stepId === 'external-agent') return { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }
+  if (stepId === 'third-party-exchange') {
+    const request = exchangeShape(false, source)
+    if (overrides.request?.body) {
+      const body = overrides.request.body
+      const tokenTypes = ['urn:ietf:params:oauth:token-type:access_token', 'urn:ietf:params:oauth:token-type:jwt']
+      if (tokenTypes.includes(body.subject_token_type)) request.subject_token_type = body.subject_token_type
+      if (Object.hasOwn(body, 'subject_token')) request.subject_token = typeof body.subject_token === 'string' ? '<redacted>' : null
+      if (body.actor_token_type === undefined) delete request.actor_token_type
+      else if (tokenTypes.includes(body.actor_token_type)) request.actor_token_type = body.actor_token_type
+      if (body.actor_token === undefined) delete request.actor_token
+      else request.actor_token = typeof body.actor_token === 'string' ? '<redacted>' : null
+      if (['meridian-concierge', 'meridian-payouts'].includes(body.audience)) request.audience = body.audience
+    }
+    return request
+  }
+  if (stepId === 'exchange-payouts') {
+    const request = exchangeShape(true, source)
+    if (source === 'real' && result.actorTokenPresent !== true) {
+      delete request.actor_token
+      delete request.actor_token_type
+    }
+    return request
+  }
+  if (stepId === 'concierge-decides') {
+    const intent = overrides.intent
+    return { method: 'LOCAL', purpose: 'Deterministic concierge routing', intent: ['Show my recent payouts', 'Check my account balance', 'Take a guest payment', 'Where is my booking?'].includes(intent) ? intent : 'Show my recent payouts' }
+  }
+  if (stepId === 'mcp-payouts') {
+    const tool = result?.request?.body?.tool && ['query_account_payouts', 'take_guest_payment'].includes(result.request.body.tool) ? result.request.body.tool : overrides.body?.tool && ['query_account_payouts', 'take_guest_payment'].includes(overrides.body.tool) ? overrides.body.tool : ['query_account_payouts', 'take_guest_payment'].includes(overrides.tool) ? overrides.tool : result?.decision?.tool && ['query_account_payouts', 'take_guest_payment'].includes(result.decision.tool) ? result.decision.tool : 'query_account_payouts'
+    const args = result?.request?.body?.arguments && typeof result.request.body.arguments === 'object' && !Array.isArray(result.request.body.arguments)
+    ? safeArguments(result.request.body.arguments, tool)
+    : tool === 'take_guest_payment' && overrides.body?.arguments && typeof overrides.body.arguments === 'object' && !Array.isArray(overrides.body.arguments)
+      ? safeArguments(overrides.body.arguments, tool)
+      : safeArguments(overrides.arguments, tool)
+    return { method: 'POST', tool, arguments: args }
+  }
+  return null
+}
+
 export function buildConsoleData({ source, workspaceId, steps, runs }) {
   const latest = new Map()
   const trace = []
   const outcomes = new Map()
   const tokenRuns = new Map()
-  const journal = (Array.isArray(runs) ? runs : runs?.entries ?? []).filter((run) => run && run.source === source && (!run.workspaceId || run.workspaceId === workspaceId) && stepById(run.stepId) && run.result && typeof run.result === 'object')
-  const currentRun = journal
+  const tokenOwners = new Map()
+  const currentRun = (Array.isArray(runs) ? runs : runs?.entries ?? []).filter((run) => run && run.source === source && (!run.workspaceId || run.workspaceId === workspaceId) && stepById(run.stepId) && run.result && typeof run.result === 'object')
+  // recordStep owns the generation boundary. Do not manufacture one from an
+  // old reply: a mode-invalidated sign-in and a fresh empty group are both explicit.
   const runId = runs?.runId ?? currentRun[0]?.runId ?? null
   const truncated = runs?.truncated === true
   // Capture snapshots belong to this exact execution, never a label lookup in a shared ledger.
@@ -210,10 +291,24 @@ export function buildConsoleData({ source, workspaceId, steps, runs }) {
     // Atomic captures keep a new sign-in from mixing this hop journal with old tokens.
     for (const token of Array.isArray(run.newTokens) ? run.newTokens : []) {
       const hopId = tokenHopId(token?.label)
-      if (token && typeof token === 'object' && hopId) tokenRuns.set(hopId, { runId: run.id, ...token })
+      if (token && typeof token === 'object' && hopId) {
+        tokenRuns.set(run.id, [...(tokenRuns.get(run.id) || []), token])
+        tokenOwners.set(hopId, run.id)
+      }
     }
     const outcome = consoleOutcome(run.result)
     const detail = consoleDetail(run.result)
+    const request = consoleRequest(run.stepId, source, run.result, run.overrides)
+    let reply = statusReply(run.result)
+    if (run.result.step === 'mcp-payouts') {
+      const gateway = run.result.gatewayTrace?.[0]
+      const status = detail.gatewayContacted ? gateway?.status : source === 'mock' ? run.result.refused?.status ?? run.result.result?.status : null
+      reply = Number.isInteger(status) ? { status } : {}
+    }
+    if (run.stepId === 'concierge-decides') reply = {}
+    if (request) detail.request = request
+    if (run.stepId === 'external-agent' && source === 'real') detail.renewsChain = run.result.renewsChain === true
+    if (Object.keys(reply).length) detail.response = { ...reply, ...(run.stepId === 'external-agent' && source === 'real' ? { renewedGeneration: run.result.renewsChain === true } : {}) }
     const reason = consoleReason(run.result)
     outcomes.set(run.id, { outcome, detail, reason })
     trace.push({
@@ -239,7 +334,16 @@ export function buildConsoleData({ source, workspaceId, steps, runs }) {
       ...(current?.detail ? { detail: current.detail } : {}),
     }
   })
-  const tokens = consoleTokens([...tokenRuns.values()], source)
+  const captured = [...tokenOwners.values()].map((id) => tokenRuns.get(id).at(-1))
+  const tokens = consoleTokens(captured, source)
+  const executions = new Map()
+  for (const entry of trace) {
+    // This token belongs to this exact journal execution, not whichever later
+    // token happens to occupy the active slot for the same hop.
+    const exact = consoleTokens((tokenRuns.get(entry.id) || []).slice(0, 20), source).map((token) => ({ ...token, id: `${entry.id}-${token.hopId}` }))
+    executions.set(entry.id, exact)
+    entry.tokens = exact
+  }
   return {
     source,
     workspaceId,

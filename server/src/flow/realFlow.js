@@ -164,7 +164,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone }) {
         state.tokens.payouts = res.json.access_token
         capture('Exchange: concierge -> payouts', res.json.access_token)
       }
-      return { ok: res.status < 400, step: stepId, status: res.status, response: res.json }
+      return { ok: res.status < 400, step: stepId, status: res.status, response: res.json, actorTokenPresent: Boolean(state.externalActorToken) }
     }
 
     if (stepId === 'mcp-payouts') {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import App from './App.jsx'
 import { api } from './api.js'
 
@@ -37,6 +37,8 @@ beforeEach(() => {
 describe('App', () => {
   it('opens the shared Console and keeps Step through one click away', async () => {
     const { container } = render(<App />)
+    expect(active().getByTestId('nav-agent')).toHaveTextContent('Console')
+    expect(active().queryByRole('link', { name: 'Console + Step through' })).not.toBeInTheDocument()
     expect(await screen.findByTestId('console-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: /concierge/i })).toBeInTheDocument()
     expect(screen.getByText(/Simulation: every issuer, door and tool/i)).toBeInTheDocument()
@@ -105,6 +107,137 @@ describe('App', () => {
     expect(within(captured).queryByText('educational-raw-token')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /External agent/ })).not.toHaveClass('done')
     expect(screen.getByRole('button', { name: '1 · Sign in' })).toHaveClass('current')
+  })
+
+  it('keeps the two views on the same refused or completed hop without losing form state', async () => {
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} },
+    ]
+    const hops = steps.map((step) => ({ ...step, status: 'not-run' }))
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops, trace: [{ id: 'failed', hopId: 'sign-in', status: 'refused', detail: { response: { status: 503 } } }] } })
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    activeClick('nav-steps')
+    await waitFor(() => expect(screen.getByRole('button', { name: '✓ · Sign in' })).toHaveClass('current'))
+    expect(screen.getByRole('button', { name: '2 · External agent' })).not.toHaveClass('current')
+
+    const success = { hops: hops.map((hop) => hop.id === 'sign-in' ? { ...hop, status: 'completed' } : hop), trace: [{ id: 'complete', hopId: 'sign-in', status: 'completed', detail: { response: { status: 200 }, request: { method: 'POST', grant_type: 'password', redacted: true } } }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, ...success } })
+    api.run.mockResolvedValue({ status: 200, body: { ok: true, status: 200 } })
+    fireEvent.click(await screen.findByTestId('send-sign-in'))
+    await waitFor(() => expect(api.run).toHaveBeenCalledWith('sign-in', {}))
+    activeClick('nav-agent')
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    activeClick('nav-steps')
+    expect(await screen.findByRole('button', { name: '2 · External agent' })).toHaveClass('current')
+    fireEvent.click(screen.getByRole('button', { name: '✓ · Sign in' }))
+    expect(await screen.findByTestId('send-sign-in')).toBeInTheDocument()
+  })
+
+  it('does not let a late initial catalog apply evidence from before a mode switch', async () => {
+    let catalog
+    const step = { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} }
+    api.steps.mockReturnValue(new Promise((resolve) => { catalog = resolve }))
+    api.info.mockResolvedValue({ status: 200, body: { mode: 'mock', realAvailable: true } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: [{ ...step, status: 'refused' }], trace: [{ id: 'old', hopId: 'sign-in', status: 'refused', detail: { response: { status: 401 } } }] } })
+    api.switchMode.mockResolvedValue({ status: 200, body: {} })
+    globalThis.fetch = vi.fn(async (url) => url === '/api/info'
+      ? { json: async () => ({ mode: 'real', realAvailable: true }) }
+      : new Response(JSON.stringify({ shelfUrl: 'http://127.0.0.1:4400' }), { status: 200 }))
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalledOnce())
+    await waitFor(() => expect(active().getByTestId('mode-real')).not.toHaveAttribute('aria-disabled', 'true'))
+    activeClick('mode-real')
+    await waitFor(() => expect(api.switchMode).toHaveBeenCalledWith('real'))
+    await act(async () => { catalog({ status: 200, body: { steps: [step] } }) })
+    await waitFor(() => expect(document.querySelector('.stepnav')?.textContent).toContain('Sign in'))
+    activeClick('nav-steps')
+    await waitFor(() => expect(document.querySelector('.stepnav')).toHaveTextContent('Sign in'))
+    expect(screen.getByRole('button', { name: /Sign in/ })).not.toHaveClass('done')
+  })
+
+  it('restores the redacted routing request into the classic editable form', async () => {
+    const step = { id: 'concierge-decides', n: 4, title: 'Route', actors: [], blurb: 'Route', refusals: [], request: { method: 'POST', url: '/api/flow/concierge-decide', body: { intent: 'Check my account balance' } } }
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: [{ ...step, status: 'completed' }, { id: 'exchange-payouts', n: 5, title: 'Next', actors: [], status: 'not-run' }], trace: [{ id: 'route', hopId: step.id, status: 'completed', detail: { request: { method: 'LOCAL', purpose: 'Deterministic concierge routing', intent: 'Show my recent payouts' }, decision: { matched: true, specialist: 'meridian-payouts', tool: 'query_account_payouts' } } }] } })
+    render(<App />)
+    activeClick('nav-steps')
+    await waitFor(() => expect(document.querySelector('main.page')).toHaveTextContent('Route'))
+    expect(await screen.findByLabelText('Method')).toHaveValue('LOCAL')
+    expect(screen.getByLabelText('URL')).toHaveValue('/api/flow/concierge-decide')
+    fireEvent.click(screen.getByRole('tab', { name: 'request' }))
+    expect(screen.getByTestId('response-concierge-decides')).toHaveTextContent('Deterministic concierge routing')
+    expect(screen.getByTestId('response-concierge-decides')).toHaveTextContent('Show my recent payouts')
+    expect(screen.getByTestId('response-concierge-decides')).not.toHaveTextContent('Check my account balance')
+    fireEvent.click(screen.getByRole('tab', { name: 'result' }))
+    expect(screen.getByTestId('result-concierge-decides')).toHaveTextContent('query_account_payouts')
+    expect(screen.getByTestId('result-concierge-decides')).toHaveTextContent('meridian-payouts')
+  })
+
+  it('applies a Real journal restored before both initial info and the catalog arrive', async () => {
+    const step = { id: 'external-agent', n: 2, title: 'External agent arrives', actors: [], blurb: 'External agent', refusals: [], request: { method: 'GET', url: '/local' } }
+    let infoReply
+    const received = { source: 'real', runId: 'r1', hops: [{ ...step, status: 'completed' }], trace: [{ id: 'e1', hopId: 'external-agent', status: 'completed', detail: { request: { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }, response: { renewedGeneration: true } } }] }
+    api.info.mockReturnValue(new Promise((resolve) => { infoReply = resolve }))
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.consoleData.mockResolvedValue({ status: 200, body: received })
+    render(<App />)
+    await screen.findByTestId('composer-input')
+    await act(async () => { infoReply({ status: 200, body: { source: 'real', mode: 'real', realAvailable: true } }) })
+    activeClick('nav-steps')
+    const restored = await screen.findByTestId('hop-external-agent')
+    expect(restored).toHaveTextContent('LOCAL')
+    expect(within(restored).getByTestId('result-external-agent')).toHaveTextContent('renewedGeneration')
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+  })
+
+  it('does not crash Step through when Console evidence minimizes a gateway request envelope', async () => {
+    const step = { id: 'mcp-payouts', n: 6, title: 'Door', actors: [], blurb: 'Door', refusals: [], request: { method: 'POST', url: '/api/flow/run/mcp-payouts', body: {} } }
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: [{ ...step, status: 'refused' }], trace: [{ id: 'r1', hopId: step.id, status: 'refused', detail: { response: { status: 403 }, refused: { status: 403 }, gatewayTrace: [{ status: 403, trace: { source: 'real', request: { method: 'POST' }, response: { status: 403 }, decisions: [{ id: 'grant', outcome: 'fail', basis: 'inferred' }] } }] } }] } })
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    activeClick('nav-steps')
+    expect(await screen.findByTestId('response-mcp-payouts')).toHaveTextContent('403')
+    expect(screen.queryByTestId('gateway-trace')).not.toBeInTheDocument()
+    api.run.mockResolvedValue({ status: 200, body: { ok: true, refused: { status: 403 }, response: { status: 403 }, gatewayTrace: [{ status: 403, trace: { source: 'real', response: { status: 403 }, decisions: [{ id: 'grant', outcome: 'fail', basis: 'inferred' }] } }] } })
+    fireEvent.click(screen.getByTestId('send-mcp-payouts'))
+    await waitFor(() => expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('403'))
+    expect(screen.queryByTestId('gateway-trace')).not.toBeInTheDocument()
+  })
+
+  it('retains a failed hop until it completes and uses the catalog received after a restored journal', async () => {
+    let catalog
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} },
+    ]
+    api.steps.mockReturnValue(new Promise((resolve) => { catalog = resolve }))
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: steps.map((step) => ({ ...step, status: step.id === 'sign-in' ? 'unclear' : 'not-run' })), trace: [{ id: 'failed', hopId: 'sign-in', status: 'unclear', detail: { response: { status: 503 } } }] } })
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    catalog({ status: 200, body: { steps } })
+    activeClick('nav-steps')
+    expect(await screen.findByRole('button', { name: '✓ · Sign in' })).toHaveClass('done')
+    expect(screen.getByRole('button', { name: '✓ · Sign in' })).toHaveClass('current')
+    expect(screen.getByRole('button', { name: '2 · External agent' })).not.toHaveClass('current')
+    expect(await screen.findByTestId('send-sign-in')).toBeInTheDocument()
+  })
+
+  it('keeps the form on a failed replacement of an already completed sign-in', async () => {
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} },
+    ]
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: steps.map((step) => ({ ...step, status: 'completed' })), trace: [{ id: 'first', hopId: 'sign-in', status: 'completed', detail: { response: { status: 200 } } }, { id: 'chain', hopId: 'external-agent', status: 'completed', detail: { response: { status: 200 } } }, { id: 'failed', hopId: 'sign-in', status: 'refused', detail: { response: { status: 401 } } }] } })
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    activeClick('nav-steps')
+    expect(await screen.findByRole('button', { name: '✓ · Sign in' })).toHaveClass('current')
+    expect(screen.getByRole('button', { name: '✓ · External agent' })).not.toHaveClass('current')
   })
 
   it('opens the shared Agent + Evidence Details page from the query', async () => {
