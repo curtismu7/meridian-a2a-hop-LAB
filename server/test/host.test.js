@@ -56,9 +56,9 @@ describe('Host header allow-list', () => {
     expect(res.status).toBe(403)
   })
 
-  it('refuses malformed LAB_ALLOWED_HOSTS entries instead of comparing arbitrary authority strings', async () => {
+  it('does not skip validation of a malformed configured entry for an otherwise allowed Host', async () => {
     process.env.LAB_ALLOWED_HOSTS = 'https://evil.example'
-    const res = await request(createApp()).get('/api/health').set('Host', 'evil.example')
+    const res = await request(createApp()).get('/api/health').set('Host', '127.0.0.1:7720')
     expect(res.status).toBe(403)
     expect(res.body.error).toBe('bad_host')
   })

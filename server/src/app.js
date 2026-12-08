@@ -24,7 +24,8 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     const raw = String(req.headers.host || '').toLowerCase()
     const host = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.replace(/:\d+$/, '')
     const extra = String(process.env.LAB_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
-    if (!loopbackHost(host) && (!validHost.test(host) || !extra.every((h) => validHost.test(h)) || !extra.includes(host))) {
+    const validExtra = extra.every((h) => validHost.test(h))
+    if (!validExtra || (!loopbackHost(host) && (!validHost.test(host) || !extra.includes(host)))) {
       return res.status(403).json({ error: 'bad_host', message: 'Host must be loopback or on LAB_ALLOWED_HOSTS' })
     }
     next()
