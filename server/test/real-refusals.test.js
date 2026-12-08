@@ -15,6 +15,8 @@ const ENV = {
   MERIDIAN_PINGONE_ENV_ID: 'stub-environment',
   MERIDIAN_CONCIERGE_CLIENT_ID: 'stub-concierge-client',
   MERIDIAN_CONCIERGE_CLIENT_SECRET: 'stub-concierge-secret',
+  MERIDIAN_PAYOUTS_CLIENT_ID: 'stub-payouts-client',
+  MERIDIAN_PAYOUTS_CLIENT_SECRET: 'stub-payouts-secret',
   MERIDIAN_EXTERNAL_PRIVATE_JWK_B64: Buffer.from(JSON.stringify(JWK)).toString('base64'),
 }
 const saved = {}
@@ -185,6 +187,51 @@ describe('stubbed Real refusal variants', () => {
     expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
   })
 
+  it('skip-concierge exchanges the captured person token without an actor and preserves normal payouts state', async () => {
+    const person = validJWT({ sub: 'jordan.ellis', act: { sub: 'meridian-web' } })
+    const normalPayouts = validJWT({ sub: 'jordan.ellis', act: { sub: 'northbridge-runner-01' } })
+    const accepted = validJWT({ sub: 'jordan.ellis', act: { sub: null } })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(normalPayouts), tokenReply(accepted), tokenReply('normal-after-variant')] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('sign-in')
+    expect((await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })).ok).toBe(true)
+    await flow.runStep('external-agent')
+    await flow.runStep('exchange-payouts')
+    const before = structuredClone(flow.captured)
+    const result = await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    expect(pingone.specialistExchange).toHaveBeenLastCalledWith({
+      clientId: 'stub-payouts-client', clientSecret: 'stub-payouts-secret', subjectToken: person, scope: 'mp:payouts', actorToken: undefined,
+    })
+    expect(result).toMatchObject({ ok: true, step: 'exchange-payouts', variant: 'skip-concierge', variantOutcome: 'accepted', refused: false, status: 200, response: { access_token: accepted } })
+    expect(result.outcome).toBe('PingOne accepted this variant; it was not refused.')
+    expect(flow.captured).toEqual(before)
+    await flow.runStep('exchange-payouts')
+    expect(pingone.specialistExchange).toHaveBeenLastCalledWith(expect.objectContaining({ subjectToken: person, actorToken: expect.any(String) }))
+  })
+
+  it('skip-concierge with no captured person token is a local could-not-test result with no PingOne call', async () => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    const result = await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    expect(result).toMatchObject({ ok: false, step: 'exchange-payouts', variant: 'skip-concierge', variantOutcome: 'unknown', status: 400, response: { error: 'no_person_token', error_description: 'Sign in first so the person token can be exchanged without a concierge actor.' } })
+    expect(result.outcome).toMatch(/could not/i)
+    expect(pingone.specialistExchange).not.toHaveBeenCalled()
+  })
+
+  it('rejects any client-built fields alongside skip-concierge without an exchange', async () => {
+    const pingone = stubPingOne()
+    const flow = createRealFlow({ pingone })
+    const result = await flow.runStep('exchange-payouts', { refusal: 'skip-concierge', body: { actorToken: 'client-must-not-win' } })
+    expect(result).toMatchObject({ ok: false, status: 400, response: { error: 'unsupported_real_override' } })
+    expect(pingone.specialistExchange).not.toHaveBeenCalled()
+  })
+
   it('classifies only a 400 request-level OAuth error as refused', async () => {
     const pingone = stubPingOne({ thirdParty: [reply(400, { error: 'invalid_request', error_description: 'Actual refusal.' })] })
     const flow = createRealFlow({ pingone })
@@ -212,6 +259,55 @@ describe('stubbed Real refusal variants', () => {
     expect(result).toMatchObject({ ok: false, refused: false, variantOutcome: 'unknown', status, response: upstream ?? {} })
     expect(result.outcome).toMatch(/could not establish/i)
     expect(flow.captured).toEqual([])
+  })
+
+  it.each([
+    ['refused', reply(400, { error: 'invalid_request' })],
+    ['unknown', reply(503, { error: 'temporarily_unavailable' })],
+  ])('skip-concierge reports a %s PingOne outcome without storing its reply', async (variantOutcome, upstream) => {
+    const person = validJWT({ sub: 'jordan.ellis' })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply('normal-payouts'), upstream, tokenReply('normal-after-variant')] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    await flow.runStep('external-agent')
+    await flow.runStep('exchange-payouts')
+    const before = structuredClone(flow.captured)
+    expect(await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })).toMatchObject({ ok: false, variantOutcome, refused: variantOutcome === 'refused', status: upstream.status, response: upstream.json })
+    expect(pingone.specialistExchange.mock.calls[1][0].actorToken).toBeUndefined()
+    expect(flow.captured).toEqual(before)
+    await flow.runStep('mcp-payouts')
+    expect(flow.captured.at(-1).raw).toBe('normal-payouts')
+  })
+
+  it.each([
+    ['other-specialist-tool', { tool: 'take_guest_payment' }, 'tool_not_allowed', 403],
+    ['wrong-door', { door: 'meridian-payments' }, 'insufficient_scope', 403],
+  ])('the %s chip exercises its named local door fault instead of a normal call', async (_chip, change, error, status) => {
+    const payouts = validJWT({ sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'northbridge-runner-01' } })
+    const person = validJWT({ sub: 'jordan.ellis' })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(payouts)] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const netguard = { fetchImpl: vi.fn() }
+    const flow = createRealFlow({ pingone, netguard })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    await flow.runStep('exchange-payouts')
+    const result = await flow.runStep('mcp-payouts', { body: { door: 'meridian-payouts', token: '{token:payouts}', tool: 'query_account_payouts', ...change } })
+    expect(result).toMatchObject({ ok: true, refused: { status, error }, traceNote: expect.stringContaining('before anything was sent') })
+    expect(result.gatewayTrace).toBeUndefined()
+    expect(netguard.fetchImpl).not.toHaveBeenCalled()
   })
 
   it('consumes the unknown-issuer experiment without crediting a redirect or unexpected success to captured state', async () => {
@@ -356,6 +452,27 @@ describe('stubbed Real refusal variants', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('skip-concierge sends exactly the redacted actor-less form built by the server', async () => {
+    const person = validJWT({ sub: 'jordan.ellis' })
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.includes('/as/authorize')) return new Response(JSON.stringify({ id: 'stub-flow', status: 'USERNAME_PASSWORD_REQUIRED' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (url.includes('/flows/')) return new Response(JSON.stringify({ id: 'stub-flow', status: 'COMPLETED' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (url.includes('/as/resume')) return new Response(JSON.stringify({ authorizeResponse: { code: 'stub-code' } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify(tokenReply(person).json), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const flow = createRealFlow({ pingone: createPingOne({ envId: 'stub-environment', fetchImpl }) })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    const result = await flow.runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    expect(Object.fromEntries(new URLSearchParams(result.request.body))).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<redacted>',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token', scope: 'mp:payouts',
+    })
+    expect(result.request.headers.Authorization).toBe('<redacted>')
+    expect(JSON.stringify(result.request)).not.toContain(person)
+    expect(JSON.stringify(result)).not.toContain(Buffer.from('stub-payouts-client:stub-payouts-secret').toString('base64'))
   })
 
   it.each(['submitFlow', 'resumeFlow'])('turns a Real %s transport failure into a structured sign-in reply', async (operation) => {

@@ -184,23 +184,31 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     }
 
     if (stepId === 'exchange-payouts') {
+      const variant = overrides.refusal === 'skip-concierge' ? overrides.refusal : null
       const person = state.tokens.person
-      if (!person) return { ok: false, step: stepId, status: 400, response: { error: 'no_person_token', error_description: 'Sign in first.' } }
+      if (!person) return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown', outcome: 'Could not test the skip-concierge variant: sign in first.' } : {}), status: 400, response: { error: 'no_person_token', error_description: variant ? 'Sign in first so the person token can be exchanged without a concierge actor.' : 'Sign in first.' } }
       // The third-party agent token rides as actor_token (jwt type): the resource's act attribute maps
       // actorToken.sub, so the specialist token carries act.sub = the external agent. (MEASURED live:
-      // without an actor, PingOne issues act.sub = null.)
+      // without an actor, PingOne issues act.sub = null.) The fixed skip-concierge fault omits that actor.
       const res = await getPingOne().specialistExchange({
         clientId: C('PAYOUTS'),
         clientSecret: S('PAYOUTS'),
         subjectToken: person,
         scope: 'mp:payouts',
-        actorToken: state.externalActorToken, // third-party jwt: act.sub maps from its sub (measured live)
+        actorToken: variant ? undefined : state.externalActorToken, // third-party jwt: act.sub maps from its sub (measured live)
       })
-      if (res.json.access_token) {
-        state.tokens.payouts = res.json.access_token
-        capture('Exchange: concierge -> payouts', res.json.access_token)
+      const accepted = res.status >= 200 && res.status < 300
+      const refused = res.status === 400 && REQUEST_OAUTH_ERRORS.has(res.json?.error)
+      const reply = res.json && typeof res.json === 'object' && !Array.isArray(res.json) ? res.json : {}
+      if (!variant && reply.access_token) {
+        state.tokens.payouts = reply.access_token
+        capture('Exchange: concierge -> payouts', reply.access_token)
       }
-      return { ok: res.status < 400, step: stepId, status: res.status, response: res.json }
+      const outcome = accepted ? 'PingOne accepted this variant; it was not refused.'
+        : refused ? 'PingOne refused this OAuth token-exchange request.'
+          : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
+            : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
+      return { ok: variant ? accepted : res.status < 400, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome } : {}), status: res.status, response: reply, request: res.request }
     }
 
     if (stepId === 'mcp-payouts') {
@@ -308,6 +316,7 @@ function allowedRealOverrides(stepId, overrides = {}) {
   const fixed = {
     'external-agent': ['unknown-iss'],
     'third-party-exchange': ['actor-token-type-access', 'no-actor-token'],
+    'exchange-payouts': ['skip-concierge'],
   }
   if (Object.keys(overrides).length === 0) return true
   if (stepId === 'concierge-decides') return Object.keys(overrides).every((key) => key === 'intent') && typeof overrides.intent === 'string'

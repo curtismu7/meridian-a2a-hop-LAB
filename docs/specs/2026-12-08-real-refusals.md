@@ -1,9 +1,9 @@
 # Real refusal variants spec
 
-**Status:** verified offline; draft pending coordinator live verification **Owner:** curtismu7, with live verification by the coordinator
+**Status:** follow-up in progress; draft pending coordinator live verification **Owner:** curtismu7, with live verification by the coordinator
 
 ## Goal
-The three issuer/exchange refusal buttons send their intended, server-built variants to PingOne and display its actual redacted reply. The unknown-issuer experiment is one-shot and cannot corrupt the normal chain.
+The four issuer/exchange refusal buttons send their intended, server-built variants to PingOne and display its actual redacted reply. The unknown-issuer experiment is one-shot and cannot corrupt the normal chain.
 
 ## Acceptance criteria
 1. Stubbed Real tests prove `actor-token-type-access` sends `actor_token_type=urn:ietf:params:oauth:token-type:access_token`, and `no-actor-token` omits both actor fields; both return the stubbed upstream status and response unchanged through the lab API.
@@ -20,6 +20,10 @@ The three issuer/exchange refusal buttons send their intended, server-built vari
 12. Mock restores main's two third-party **Expected:** strings and status-badge behavior; only Real variants use the new status/outcome presentation.
 13. An external pair whose subject or required actor JWT has reached its numeric `exp` fails locally with `expired_external_tokens`, asks for a new mint, and makes no PingOne exchange.
 14. Thrown failures/timeouts from `openFlow`, `submitFlow` and `resumeFlow` return structured 502 Real sign-in outcomes instead of rejecting a route or terminating the process.
+15. `skip-concierge` is the fourth fixed variant: the browser sends only its ID; the server exchanges the captured person token for payouts without an actor token, and returns the redacted request and actual outcome using the same accepted/refused/could-not-test rules. The accepted or refused reply never replaces the normal payouts token.
+16. Missing/invalid captured inputs and `unsupported_real_override` create no PingOne exchange or response row. Ordinary and variant transport failures are informational, not refusals.
+17. Failed sign-in submission displays `response.error_description` before the generic fallback. An accepted variant's observability actor comes from its own returned token, despite not entering normal captured-token state.
+18. Audit all six `refusals` entries in `steps.js` and report per chip whether its Real request exercises the named fault. No chip may silently run the normal exchange or a different fault.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.

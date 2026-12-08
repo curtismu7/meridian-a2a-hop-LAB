@@ -172,6 +172,33 @@ describe('Real variant replies in run observability', () => {
   it.each(['missing_external_tokens', 'expired_external_tokens'])('does not credit a local %s preflight to PingOne', (error) => {
     expect(observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status: 400, variantOutcome: 'unknown', variant: 'no-actor-token', response: { error } } })).toEqual([])
   })
+
+  it.each(['unsupported_real_override', 'no_person_token'])('does not credit a local %s preflight to PingOne', (error) => {
+    expect(observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: false, status: 400, variantOutcome: 'unknown', variant: 'skip-concierge', response: { error } } })).toEqual([])
+  })
+
+  it.each(['third-party-exchange', 'exchange-payouts'])('records an ordinary %s transport failure as info, not refused', (stepId) => {
+    const [event] = observeStep({ source: 'real', stepId, result: { ok: false, status: 502, response: { error: 'exchange_unreachable' } } })
+    expect(event).toMatchObject({ outcome: 'info', product: 'PingOne token endpoint' })
+  })
+
+  it('uses an accepted variant token claims instead of stale captured-token identity', () => {
+    const claims = { sub: 'variant-subject', act: { sub: 'variant-actor' } }
+    const token = `stub.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.stub`
+    const [event] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: token } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ outcome: 'allowed', sub: 'variant-subject', actor: 'variant-actor', detail: { user: 'variant-subject', agent: 'variant-actor' } })
+    expect(event.message).toContain('variant-subject')
+    expect(event.message).not.toContain('previous-subject')
+
+    const nullActor = `stub.${Buffer.from(JSON.stringify({ sub: 'new-person', act: { sub: null } })).toString('base64url')}.stub`
+    const [skipEvent] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: nullActor } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(skipEvent).toMatchObject({ sub: 'new-person', actor: 'new-person', detail: { user: 'new-person', agent: 'new-person' } })
+  })
+
+  it('records a sign-in transport failure as info, not refused', () => {
+    const [event] = observeSignIn({ source: 'real', outcome: { ok: false, status: 502, response: { error: 'signin_unreachable' } }, who: {} })
+    expect(event).toMatchObject({ outcome: 'info', product: 'PingOne sign-in reply' })
+  })
 })
 
 describe('Real: replies the lab received, plus lines read from Elasticsearch', () => {

@@ -125,15 +125,13 @@ export default function App() {
     setError(null)
     const overrides = {}
     if (step.id === 'concierge-decides') overrides.intent = 'Show my recent payouts'
-    if (['unknown-iss', 'actor-token-type-access', 'no-actor-token'].includes(refusalId)) {
+    if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge'].includes(refusalId)) {
+      // The server builds the fixed fault from captured state; the browser never supplies exchange fields.
       overrides.refusal = refusalId
     } else if (refusalId === 'other-specialist-tool') {
       overrides.body = { ...step.request.body, tool: 'take_guest_payment' }
     } else if (refusalId === 'wrong-door') {
       overrides.body = { ...step.request.body, door: 'meridian-payments' }
-    } else if (refusalId === 'skip-concierge') {
-      // Present the person's own token at the payouts door (never exchanged): 401 required act.sub.
-      overrides.body = { ...step.request.body, token: '{token:person}' }
     }
     const res = await api.run(step.id, overrides)
     if (res.status !== 200) {
@@ -252,7 +250,7 @@ export default function App() {
                   refreshCaptured()
                   setCurrent('external-agent')
                 } else {
-                  setError(body.flow?.message || body.error || 'Sign-in failed')
+                  setError(body.response?.error_description || body.flow?.message || body.error || 'Sign-in failed')
                 }
               }}
             />

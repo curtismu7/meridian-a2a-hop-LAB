@@ -65,11 +65,23 @@ export function doorReplyOutcome(status, body) {
   return body.result && body.result.isError === true ? 'refused' : 'allowed'
 }
 
-// who: { sub, actor } read from the newest captured token (a decoded claim set, never the token). Returns the events to record.
+// who: { sub, actor } read from the newest captured token (a decoded claim set, never the token). An accepted variant is not captured;
+// its row instead uses the claims from that reply's own token, never a previous hop's identity.
+function claimsOf(raw) {
+  try {
+    return JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString('utf8'))
+  } catch {
+    return null
+  }
+}
+
 export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
-  const actor = who.actor || who.sub || 'unknown'
-  const base = { source, actor, sub: who.sub }
+  const variantClaims = result?.variantOutcome === 'accepted' ? claimsOf(result.response?.access_token) : null
+  const subject = variantClaims?.sub ?? who.sub
+  const variantActor = variantClaims?.act?.client_id || variantClaims?.act?.sub || (variantClaims?.act ? null : who.actor)
+  const actor = variantActor || subject || 'unknown'
+  const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
 
   if (stepId === 'sign-in' && source === 'mock' && typeof result.status === 'number') {
@@ -80,16 +92,17 @@ export function observeStep({ source, stepId, result, who = {} }) {
       detail: { status: result.status } })
   }
 
-  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'missing_external_tokens', 'expired_external_tokens'].includes(result.response?.error)) {
-    const variantOutcome = source === 'real' && stepId === 'third-party-exchange' ? result.variantOutcome : null
+  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'missing_external_tokens', 'expired_external_tokens', 'unsupported_real_override'].includes(result.response?.error)) {
+    const variantOutcome = source === 'real' ? result.variantOutcome : null
+    const transportError = source === 'real' && ['exchange_unreachable', 'signin_unreachable'].includes(result.response?.error)
     const ok = variantOutcome ? variantOutcome === 'accepted' : result.status < 400
-    const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : ok ? 'allowed' : 'refused'
+    const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : transportError ? 'info' : ok ? 'allowed' : 'refused'
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
     out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
-      message: outcome === 'info' ? `Exchange ${what}: could not test the variant (${err.text || `HTTP ${result.status}`})` : ok ? `Exchange ${what}: issued, acting for ${text(who.sub, 60)}` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
-      detail: { step: stepId, status: result.status, ...err.detail } })
+      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? `Exchange ${what}: issued, acting for ${text(subject, 60)}` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, agent: actor } : {}) } })
   }
 
   if (stepId === 'mcp-payouts') {
@@ -150,7 +163,8 @@ export function observeStep({ source, stepId, result, who = {} }) {
 export function observeSignIn({ source, outcome, who = {} }) {
   if (source !== 'real') return []
   const ok = outcome?.ok === true
-  return [{ source, sub: who.sub, actor: who.sub || 'unknown', layer: 'person', outcome: ok ? 'allowed' : 'refused', product: 'PingOne sign-in reply',
+  const transportError = outcome?.response?.error === 'signin_unreachable'
+  return [{ source, sub: who.sub, actor: who.sub || 'unknown', layer: 'person', outcome: ok ? 'allowed' : transportError ? 'info' : 'refused', product: 'PingOne sign-in reply',
     line: `sign-in layer=person status=${lineValue(outcome?.status ?? 'none', 4)}`,
     message: ok ? 'PingOne accepted the sign-in and the code exchange answered with a token. This is a reply the lab received, not an audit entry' : `PingOne did not complete the sign-in (HTTP ${outcome?.status ?? 'unknown'})`,
     detail: { status: outcome?.status } }]
