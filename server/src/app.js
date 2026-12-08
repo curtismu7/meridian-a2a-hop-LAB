@@ -10,6 +10,8 @@ import { shelfInfo } from './shelfLink.js';
 import { createRunLog, observeStep, observeSignIn, buildRunRecord } from './runLog.js'
 import { RunObsError } from './runObservability.js'
 import { readersFromEnv } from './runObservabilityReaders.js'
+import { buildConsoleData } from './consoleData.js'
+import { runConsolePreset } from './consoleActions.js'
 
 // runLog / runLogWrite: the run's decision log and where its one-line-per-decision output goes (stdout by default). runObsReaders: the
 // log readers for a Real record (readersFromEnv() by default: Elasticsearch with a read-only key, nothing else unless opted in).
@@ -130,21 +132,62 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     res.json({ subject, actor })
   })
 
+  function recordSignIn({ source, result, workspaceId, before }) {
+    const captured = source === 'real' ? realFlow.captured : flow.captured
+    // recordStep owns generation boundaries equally for direct, HTTP and pi.flow sign-ins.
+    runLog.recordStep({ source, stepId: 'sign-in', result, workspaceId, newTokens: captured.filter((token) => !before.has(token)) })
+  }
+
+  async function executeStep({ source, step, overrides, workspaceId }) {
+    const before = new Set(source === 'real' ? realFlow.captured : flow.captured)
+    const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
+    if (step === 'sign-in') recordSignIn({ source, result, workspaceId, before })
+    else runLog.recordStep({ source, stepId: step, result, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+    for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
+    return result
+  }
+
   app.post('/api/flow/run', async (req, res) => {
     const { step, overrides } = req.body || {}
-    const source = mode()
-    const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
-    for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
-    res.json(result)
+    res.json(await executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId }))
   })
 
   // pi.flow native sign-in: the UI collects credentials and posts them here (real mode only).
   app.post('/api/flow/sign-in-submit', async (req, res) => {
     if (mode() !== 'real') return res.status(409).json({ error: 'sign-in-submit is a real-mode route' })
     const { username, password } = req.body || {}
+    const before = new Set(realFlow.captured)
     const outcome = await realFlow.signInSubmit({ username, password })
+    if (outcome.error !== 'no_flow') recordSignIn({ source: 'real', result: outcome, workspaceId: req.workspaceId, before })
     if (outcome.response?.access_token || (outcome.ok === false && typeof outcome.status === 'number')) for (const e of observeSignIn({ source: 'real', outcome, who: who() })) runLog.record(e)
     res.json(outcome)
+  })
+
+  function consoleDataFor(req) {
+    const source = mode()
+    return buildConsoleData({
+      source,
+      workspaceId: req.workspaceId,
+      steps: flow.STEPS,
+      runs: runLog.stepsForSource(source, req.workspaceId),
+    })
+  }
+
+  // Console projection: never executes a hop. Raw tokens/credentials are redacted at this boundary.
+  app.get('/api/console-data', (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    res.json(consoleDataFor(req))
+  })
+
+  app.post('/api/console-data/run', async (req, res) => {
+    const result = await runConsolePreset({
+      source: mode(), id: req.body?.presetId,
+      runStep: (step, overrides) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId }),
+      signedIn: () => runLog.signInFor(mode(), req.workspaceId),
+    })
+    if (!result) return res.status(404).json({ error: 'unknown_console_preset' })
+    res.set('Cache-Control', 'no-store')
+    res.status(result.pending ? 202 : 200).json({ ...result, data: consoleDataFor(req) })
   })
 
   // Run observability (rule 27): what each layer left behind for the CURRENT run, in the current mode. Mock rows are simulated

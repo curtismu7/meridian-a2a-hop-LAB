@@ -17,8 +17,8 @@ function decode(raw) {
   }
 }
 
-export function createRealFlow({ netguard }) {
-  let pingone = null
+export function createRealFlow({ netguard, pingone: injectedPingone }) {
+  let pingone = injectedPingone ?? null
   function getPingOne() {
     if (!pingone) {
       const envId = process.env.MERIDIAN_PINGONE_ENV_ID
@@ -114,11 +114,19 @@ export function createRealFlow({ netguard }) {
       return { ok: true, step: stepId, piFlow: { id: opened.flow.id, status: opened.flow.status, _embedded: opened.flow._embedded } }
     }
 
+    if (stepId === 'exchange-payouts' || stepId === 'mcp-payouts') {
+      if (state.staleGeneration) return { ok: false, step: stepId, status: 400, response: { error: 'stale_run', error_description: 'A new sign-in started. Repeat the previous hops before using its downstream tokens.' } }
+    }
+
     if (stepId === 'external-agent') {
       const { subject, actor } = await getPingOne().mintExternalTokens({ aud: process.env.MERIDIAN_RESOURCE_AUD || 'meridian-api' })
+      // Replacing the external generation always starts a fresh descendant chain,
+      // including when a Console action replays prerequisites for the same person.
+      state.staleGeneration = false
+      state.tokens = { person: state.tokens.person }
       state.externalSubjectToken = subject
       state.externalActorToken = actor
-      return { ok: true, step: stepId, external: { subject, actor }, response: { note: 'Platform-signed JWTs minted; trusted issuer is registered in PingOne.' } }
+      return { ok: true, step: stepId, renewsChain: true, external: { subject, actor }, response: { note: 'Platform-signed JWTs minted; trusted issuer is registered in PingOne.' } }
     }
 
     if (stepId === 'third-party-exchange') {
@@ -228,6 +236,9 @@ export function createRealFlow({ netguard }) {
       clientSecret: S('WEB'),
     })
     if (exchanged.json.access_token) {
+      // Repeat sign-in renews only the person token. Descendant state from the
+      // former run cannot be used until the chain is deliberately replayed.
+      if (state.tokens.person) state.staleGeneration = true
       state.tokens.person = exchanged.json.access_token
       capture('Sign in', exchanged.json.access_token)
     }
@@ -247,6 +258,7 @@ export function createRealFlow({ netguard }) {
     state.piFlow = null
     state.externalSubjectToken = null
     state.externalActorToken = null
+    state.staleGeneration = false
   }
 
   return { runStep, signInSubmit, reset, get captured() { return captured } }

@@ -17,6 +17,7 @@ import { createRunObservability } from './runObservability.js'
 import { readersFromEnv } from './runObservabilityReaders.js'
 
 const CAP = 200
+const STEP_CAP = 100
 const text = (v, n = 240) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').slice(0, n)
 // A value that goes INTO a stdout line: only safe characters survive, so a claim cannot add a fake key=value pair, a quote or a newline.
 export const lineValue = (v, n = 80) => String(v ?? '').replace(/[^A-Za-z0-9._:/@-]+/g, '_').slice(0, n) || 'unknown'
@@ -25,6 +26,7 @@ const bounded = (v, n = 4096) => { try { return JSON.stringify(v).slice(0, n) } 
 
 export function createRunLog({ write = (line) => process.stdout.write(`${line}\n`), clock = () => Date.now() } = {}) {
   let events = []
+  let activeRuns = new Map()
   let seq = 0
 
   function record(e) {
@@ -39,8 +41,40 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
 
   return {
     record,
+    recordStep({ source, stepId, result, workspaceId = 'default', newTokens = [] }) {
+      if (result.error === 'no_flow') return null
+      const key = `${source}:${workspaceId}`
+      const completedSignIn = stepId === 'sign-in' && result.ok === true && (source === 'mock' ? result.status === 200 : Boolean(result.response?.access_token))
+      let group = activeRuns.get(key)
+      if (completedSignIn || result.renewsChain) {
+        // A completed person sign-in starts a fresh generation. A new external generation
+        // keeps only its valid person phase. Failed/waiting attempts keep actual evidence.
+        const entries = completedSignIn ? [] : group?.entries.filter((run) => run.stepId === 'sign-in' && run.result.response?.access_token) ?? []
+        group = { runId: `run-${++seq}`, entries }
+      } else {
+        // A replacement attempt supersedes only unfinished sign-ins, in either mode.
+        // It never erases the completed credential which downstream execution still holds.
+        if (stepId === 'sign-in' && !completedSignIn) {
+          group = { ...group, entries: group?.entries.filter((run) => run.stepId !== 'sign-in' || run.result.response?.access_token) ?? [] }
+        }
+        group = group ?? { runId: `run-${++seq}`, entries: [] }
+      }
+      activeRuns.set(key, group)
+
+      group.entries.push({ id: `step-${++seq}`, runId: group.runId, source, stepId, result, workspaceId, newTokens: [...newTokens], at: new Date(clock()).toISOString() })
+      if (group.entries.length > STEP_CAP) {
+        // Drop this group's old descendant evidence, never another mode/workspace.
+        // Carry only a completed person credential which the engine still holds.
+        const person = group.entries.findLast((run) => run.stepId === 'sign-in' && run.result.response?.access_token)
+        activeRuns.set(key, { runId: `run-${++seq}`, entries: person ? [person] : [], truncated: true })
+        return null
+      }
+      return group.entries.at(-1)
+    },
     forSource: (source) => events.filter((e) => e.source === source),
-    reset: () => { events = [] },
+    stepsForSource: (source, workspaceId = 'default') => ({ ...activeRuns.get(`${source}:${workspaceId}`), entries: activeRuns.get(`${source}:${workspaceId}`)?.entries ?? [] }),
+    signInFor: (source, workspaceId = 'default') => activeRuns.get(`${source}:${workspaceId}`)?.entries.some((run) => run.stepId === 'sign-in' && run.result.response?.access_token) ?? false,
+    reset: () => { events = []; activeRuns = new Map() },
   }
 }
 

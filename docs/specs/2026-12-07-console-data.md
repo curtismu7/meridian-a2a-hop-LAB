@@ -1,0 +1,40 @@
+# Console data preparation spec
+
+**Status:** draft   **Owner:** curtismu7
+
+## Goal
+Prepare the existing seven-step run record for the future shared ConsoleViews component without changing today's walkthrough or adding lab-owned Console UI. Return the actual hops, supported prompt categories, redacted token evidence and trace for the current workspace and mode.
+
+## Acceptance criteria (each one a runnable check)
+1. The adapter returns seven hops from the existing flow data, in flow order, with only states the run record supports.
+2. Prompt categories contain only the existing router intents and executable refusal cases; no free-text capability is invented.
+3. Tokens come from the current run, are identified by hop and role, and redact bearer material, secrets and credentials. Empty runs return an honest empty token state.
+4. Trace entries come from the same run steps/refusal/gateway evidence as the current Details data; no unseen hop is reported as used.
+5. Mock and Real use the same adapter. Real tests use only in-process/fake upstream responses and contain assertions that fail if run/step mapping is removed.
+6. Today's page and existing API response fields remain compatible; Console data and fixed-preset actions are additive, with an informational `renewsChain` field on external-agent replies. The only legacy-flow behavior changes are guards against using descendant credentials after a renewed sign-in or replacing external credentials. Replaying an existing exchange still appends its raw Details capture as before; Console shows the newest capture snapshot per token role.
+7. New regressions pass against the final implementation and fail when their relevant behavior is removed. An unmodified pre-adapter checkout cannot run the adapter suite because those modules do not exist; verify red behavior by targeted mutation, not by deleting the implementation dependencies.
+8. A public action accepts only a supported preset ID and performs its fixed prerequisite sequence. Caller overrides cannot alter the action. Real reaches `awaiting-sign-in` rather than inventing credentials.
+9. Journals are bounded independently per source/workspace and have explicit run IDs. Overflow starts a new, explicitly truncated run and drops old descendant evidence; only a still-valid completed person phase is retained, and another group's history is unaffected.
+10. A failed sign-in does not discard valid completed-sign-in evidence. Renewing Real external credentials invalidates their descendants even when the person remains signed in.
+
+## Unhappy paths (each needs a check too)
+- No run yet / partially completed run / refused run: return only actual evidence and an empty or partial state, never an old run.
+- Mode switch: records are selected by source and workspace; Mock is never shown as Real. Workspace tags filter journal entries only; they do NOT isolate the pre-existing singleton execution engine, downstream token captures or reset. Follow-on work must either serialize a shared run across workspaces or split that engine; this change makes no independent-workspace claim.
+- Missing tokens, opaque tokens and malformed captured values: redact or omit safely; never throw a raw credential into a response.
+- Unknown or injected prompt text: not a supported preset and cannot create a new flow intent.
+- Gateway refusal and upstream failures: retain the actual refusal/error state without claiming a successful downstream hop.
+- Long or hostile captured values: bounded/structured output, no executable content and no secret leakage.
+
+## Out of scope
+ConsoleViews wiring, any new UI or CSS, vendored component changes, changes to the seven-step Details page, consumer removal, live Real calls, gateway policy checks, tenant/door/key changes, merging or deployment.
+
+## Protected / must not break
+The complete seven-step editable walkthrough, Real pi.flow sign-in form, refusal chips, diagram, captured-token/delegation displays, run observability, Mock/Real toggle and the owner's running Real service on port 7720. Do not broaden this task to split the pre-existing singleton flow engine by workspace; the new journal is workspace-tagged only. This is a known constraint: one workspace's dependent calls may rely on upstream credentials from the shared execution, and reset affects all workspaces.
+
+## Product decision
+The lab executes structured hops, not arbitrary free-text prompts. Presets will therefore be router-intent and existing-refusal actions only. No new natural-language interpreter will be invented. If ConsoleViews requires free text, that remains BLOCKED for the published-kit wiring step.
+
+## Verification plan
+Write failing adapter/API tests first; verify behavior-specific red checks with targeted mutations, then implement and rerun. Run the full server/web suites, doctor, build, pins and repository guards sequentially on the Air, or disclose local fallback after `air-test` exit 3. Build and boot the isolated Mock image on port 7721 without an env file, verify `/api/health` and `/api/info`, and browser-check the unchanged Details page plus the new data endpoint. Obtain independent exact-diff review. No merge or deployment.
+
+**BLOCKED: kit, ConsoleViews not published.** UI wiring waits for a merged canonical kit commit.
