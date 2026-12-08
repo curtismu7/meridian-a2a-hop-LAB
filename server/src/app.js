@@ -17,6 +17,18 @@ import { readersFromEnv } from './runObservabilityReaders.js'
 export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, realFlow: injectedRealFlow } = {}) {
   const app = express()
   app.disable('x-powered-by')
+  // DNS-rebinding defence, matching obo-lab-LAB's hostCheck: only Host counts, never X-Forwarded-Host.
+  const loopbackHost = (host) => host === 'localhost' || host === '::1' || /^127(\.\d{1,3}){3}$/.test(host)
+  const validHost = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i
+  app.use((req, res, next) => {
+    const raw = String(req.headers.host || '').toLowerCase()
+    const host = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.replace(/:\d+$/, '')
+    const extra = String(process.env.LAB_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+    if (!loopbackHost(host) && (!validHost.test(host) || !extra.every((h) => validHost.test(h)) || !extra.includes(host))) {
+      return res.status(403).json({ error: 'bad_host', message: 'Host must be loopback or on LAB_ALLOWED_HOSTS' })
+    }
+    next()
+  })
   app.use(express.json({ limit: '256kb' }))
 
   const mode = () => (process.env.DEMO_MODE === 'real' ? 'real' : 'mock')
