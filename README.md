@@ -110,7 +110,10 @@ cannot turn one into a `logged` row on the wrong layer. They exist for a collect
 come only from the products' own logs.
 
 Environment (both empty by default, in `.env.example` and passed through `docker-compose.yml`): `RUN_OBS_ES_URL` (a loopback
-Elasticsearch origin) and `RUN_OBS_ES_READ_APIKEY` (a read-only key; never returned, logged or put in an error). The compose file
+Elasticsearch origin) and `RUN_OBS_ES_READ_APIKEY` (a read-only key; never returned, logged or put in an error). `LAB_ALLOWED_HOSTS` is
+an optional comma-separated list of additional DNS hostnames (for example `local.ping-devops.com,allowed.example`), not URLs and not
+`name:port` entries. Ports on the incoming request are permitted. The lab-proxy hostname is always allowed; invalid entries
+are logged to stdout and ignored, leaving loopback and the healthcheck available. The compose file
 does **not** mount the Docker socket; the Docker reader (`RUN_OBS_DOCKER=1`) is for a throwaway ad-hoc override only. The "zero real outbound calls" claim has one named exception: the vendored shared
 Elasticsearch reader, which reads that loopback URL with its own fetch, in Real mode only and never in Mock.
 
