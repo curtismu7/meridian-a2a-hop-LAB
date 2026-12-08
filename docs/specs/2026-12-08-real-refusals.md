@@ -15,6 +15,11 @@ The three issuer/exchange refusal buttons send their intended, server-built vari
 7. A pending unknown-issuer pair affects only the next ordinary Send, not either explicit third-party fault. A successful normal re-mint disarms it. Each button sends exactly one fault.
 8. The actual server-built Real exchange request is returned for display with authorization, subject/actor tokens and other credentials redacted. A missing pair is refused locally without a PingOne call, including after Reset.
 9. Targeted regression tests fail before each follow-up fix; after the fix, a fresh `npm ci && npm test`, Docker image build, and isolated Mock container health/info check pass.
+10. Run observability maps a variant's explicit outcome to allowed/refused/info, matching **Not refused**/**Refused by PingOne**/**Could not test**. Local preflight failures create no PingOne response row.
+11. `unauthorized_client`, `unsupported_grant_type` and `invalid_scope` are configuration failures and therefore **Could not test**, even at HTTP 400.
+12. Mock restores main's two third-party **Expected:** strings and status-badge behavior; only Real variants use the new status/outcome presentation.
+13. An external pair whose subject or required actor JWT has reached its numeric `exp` fails locally with `expired_external_tokens`, asks for a new mint, and makes no PingOne exchange.
+14. Thrown failures/timeouts from `openFlow`, `submitFlow` and `resumeFlow` return structured 502 Real sign-in outcomes instead of rejecting a route or terminating the process.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.

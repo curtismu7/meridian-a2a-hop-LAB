@@ -39,7 +39,7 @@ describe('Real refusal presentation', () => {
   })
 
   it('displays one actual numeric upstream status for a refused variant, not an empty badge', () => {
-    render(<Hop step={step} state={{ ok: false, status: 400, refused: true, response: { error: 'upstream_reply' } }} onSend={() => {}} />)
+    render(<Hop step={step} state={{ ok: false, status: 400, refused: true, variant: 'actor-token-type-access', variantOutcome: 'refused', response: { error: 'upstream_reply' } }} onSend={() => {}} />)
     expect(screen.getAllByText('400', { selector: '.status' })).toHaveLength(1)
     expect(document.querySelector('.tabs .status:empty')).not.toBeInTheDocument()
     expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('upstream_reply')
@@ -53,6 +53,18 @@ describe('Real refusal presentation', () => {
     render(<Hop step={step} state={{ ok: false, status: 503, variantOutcome, outcome, response: { error: 'temporarily_unavailable' }, variant: 'actor-token-type-access' }} onSend={() => {}} />)
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(label)
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
+  })
+
+  it('shows no new top-level status badge for an ordinary Mock exchange', () => {
+    render(<Hop step={step} state={{ ok: false, status: 400, response: { error: 'invalid_request', error_description: 'actual mock refusal' } }} onSend={() => {}} />)
+    expect(screen.queryByText('400', { selector: '.status' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('variant-outcome-third-party-exchange')).not.toBeInTheDocument()
+  })
+
+  it('shows no new top-level status badge for an ordinary Mock external-agent hop', () => {
+    const externalStep = { ...step, id: 'external-agent' }
+    render(<Hop step={externalStep} state={{ ok: true, status: 200, response: { keys: [] } }} onSend={() => {}} />)
+    expect(screen.queryByText('200', { selector: '.status' })).not.toBeInTheDocument()
   })
 
   it('keeps the existing object-shaped refusal status used by Mock doors', () => {

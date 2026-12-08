@@ -159,6 +159,21 @@ function recordRealRun() {
   step('mcp-payouts', { status: 200, gatewayTrace: [{ status: 403, trace: { source: 'real' } }] })
 }
 
+describe('Real variant replies in run observability', () => {
+  it.each([
+    ['accepted', 'allowed'],
+    ['refused', 'refused'],
+    ['unknown', 'info'],
+  ])('maps variantOutcome %s to %s, like the page label', (variantOutcome, outcome) => {
+    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status: 503, variant: 'actor-token-type-access', variantOutcome, response: { error: 'temporarily_unavailable' } } })
+    expect(event).toMatchObject({ layer: 'agent', outcome, product: 'PingOne token endpoint' })
+  })
+
+  it.each(['missing_external_tokens', 'expired_external_tokens'])('does not credit a local %s preflight to PingOne', (error) => {
+    expect(observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status: 400, variantOutcome: 'unknown', variant: 'no-actor-token', response: { error } } })).toEqual([])
+  })
+})
+
 describe('Real: replies the lab received, plus lines read from Elasticsearch', () => {
   let es
   afterEach(() => { es?.close(); es = undefined })

@@ -60,6 +60,14 @@ describe('third-party exchange (external agent)', () => {
     })
   })
 
+  it('restores both third-party expected strings byte-compatible with main', async () => {
+    const res = await steps()
+    expect(res.body.steps.find((step) => step.id === 'third-party-exchange').refusals.map(({ expected }) => expected)).toEqual([
+      'refused: must be urn:ietf:params:oauth:token-type:jwt for a third-party actor token',
+      'refused: actor_token is required for a third-party exchange',
+    ])
+  })
+
   it('preserves the original ordinary mint and exchange for the named unknown-issuer ID in Mock', async () => {
     await mintExternal()
     const mint = await run({ step: 'external-agent', overrides: { refusal: 'unknown-iss' } })

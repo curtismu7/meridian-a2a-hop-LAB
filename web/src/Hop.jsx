@@ -67,7 +67,7 @@ export default function Hop({ step, state, onSend }) {
                 {t}
               </button>
             ))}
-            {typeof state?.status === 'number' && <span className={`status ${state.status < 400 ? 'ok' : 'bad'}`}>{state.status}</span>}
+            {state?.variant && typeof state.status === 'number' && <span className={`status ${state.status < 400 ? 'ok' : 'bad'}`}>{state.status}</span>}
             {refused && typeof refused === 'object' && <span className="status bad">{refused.status}</span>}
             {result?.status === 200 && <span className="status ok">200</span>}
           </div>

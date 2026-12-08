@@ -8,7 +8,7 @@ import { stepById } from './steps.js'
 
 const ISSUER = 'https://issuer.meridian.example' // only used to label mock tokens; real tokens carry PingOne iss
 // These OAuth errors describe a rejected token-exchange request, not a transport, client-authentication or server failure.
-const REQUEST_OAUTH_ERRORS = new Set(['invalid_request', 'invalid_grant', 'unauthorized_client', 'unsupported_grant_type', 'unsupported_token_type', 'invalid_scope', 'invalid_target'])
+const REQUEST_OAUTH_ERRORS = new Set(['invalid_request', 'invalid_grant', 'unsupported_token_type', 'invalid_target'])
 
 function decode(raw) {
   try {
@@ -116,6 +116,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         redirectUri: process.env.MERIDIAN_WEB_REDIRECT_URI || 'http://127.0.0.1:7720/api/auth/callback',
         loginHint: process.env.MERIDIAN_USER_USERNAME || 'jordan.ellis',
       })
+      if (opened.transportError) return { ok: false, step: stepId, status: opened.status, response: { error: 'signin_unreachable', error_description: opened.error_description } }
       if (!opened.flow?.id) return { ok: false, step: stepId, status: opened.status, response: opened.flow }
       state.piFlow = { flowId: opened.flow.id, cookies: opened.cookies, codeVerifier: opened.codeVerifier }
       return { ok: true, step: stepId, piFlow: { id: opened.flow.id, status: opened.flow.status, _embedded: opened.flow._embedded } }
@@ -147,6 +148,14 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       const { subject, actor } = unknownPair ?? { subject: state.externalSubjectToken, actor: state.externalActorToken }
       if (typeof subject !== 'string' || !subject || (variant !== 'no-actor-token' && (typeof actor !== 'string' || !actor))) {
         return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
+      }
+      const now = Math.floor(Date.now() / 1000)
+      const expired = (raw) => {
+        const exp = decode(raw)?.exp
+        return typeof exp === 'number' && exp <= now
+      }
+      if (expired(subject) || (variant !== 'no-actor-token' && expired(actor))) {
+        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown' } : {}), status: 400, response: { error: 'expired_external_tokens', error_description: 'The external-agent tokens have expired. Mint a new pair before testing this exchange.' } }
       }
       const res = await getPingOne().thirdPartyExchange({
         clientId: C('CONCIERGE'),
@@ -242,6 +251,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       contentType: 'application/vnd.pingidentity.usernamePassword.check+json',
       body: { username, password },
     })
+    if (submit.transportError) return { ok: false, status: submit.status, response: { error: 'signin_unreachable', error_description: submit.error_description } }
     const status = submit.flow?.status
     if (submit.status >= 400 || !status) {
       return { ok: false, status: submit.status, flow: submit.flow }
@@ -252,6 +262,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       return { ok: true, flow: submit.flow, needsMore: true }
     }
     const resume = await getPingOne().resumeFlow({ flowId: state.piFlow.flowId, cookies: state.piFlow.cookies })
+    if (resume.transportError) return { ok: false, status: resume.status, response: { error: 'signin_unreachable', error_description: resume.error_description } }
     if (!resume.code) return { ok: false, status: resume.status, error: 'no_code' }
     const C = (n) => process.env[`MERIDIAN_${n}_CLIENT_ID`]
     const S = (n) => process.env[`MERIDIAN_${n}_CLIENT_SECRET`]

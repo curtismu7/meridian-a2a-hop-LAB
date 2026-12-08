@@ -25,8 +25,8 @@ const tokenReply = (value = 'stub-token') => reply(200, { access_token: value, t
 function validJWT(payload) {
   return `stub-header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.stub-signature`
 }
-function validExternalPair(issuer = 'https://registered-issuer.example') {
-  return { subject: validJWT({ iss: issuer, sub: 'jordan.ellis' }), actor: validJWT({ iss: issuer, sub: 'northbridge-runner-01' }) }
+function validExternalPair(issuer = 'https://registered-issuer.example', exp = Math.floor(Date.now() / 1000) + 600) {
+  return { subject: validJWT({ iss: issuer, sub: 'jordan.ellis', exp }), actor: validJWT({ iss: issuer, sub: 'northbridge-runner-01', exp }) }
 }
 
 beforeEach(() => {
@@ -194,6 +194,9 @@ describe('stubbed Real refusal variants', () => {
 
   it.each([
     [400, { error: 'invalid_client', error_description: 'Client authentication failed.' }],
+    [400, { error: 'unauthorized_client', error_description: 'The client is not configured for this grant.' }],
+    [400, { error: 'unsupported_grant_type', error_description: 'The client is not configured for token exchange.' }],
+    [400, { error: 'invalid_scope', error_description: 'The scope is not configured.' }],
     [400, { error: 'unrecognized', error_description: 'Unknown error.' }],
     [401, { error: 'invalid_request' }],
     [429, { error: 'invalid_request' }],
@@ -283,6 +286,33 @@ describe('stubbed Real refusal variants', () => {
     expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['trusted', null, 'subject'],
+    ['trusted', null, 'actor'],
+    ['armed unknown issuer', 'unknown-iss', 'subject'],
+    ['armed unknown issuer', 'unknown-iss', 'actor'],
+  ])('rejects an expired %s pair %s locally instead of reporting the fault refusal', async (_name, refusal, expiredPart) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T16:00:00Z'))
+    try {
+      const pingone = stubPingOne()
+      const flow = createRealFlow({ pingone })
+      const field = expiredPart === 'subject' ? 'subject' : 'actor'
+      const original = { iss: refusal ? 'https://unregistered-issuer.invalid' : 'https://registered-issuer.example', sub: expiredPart === 'subject' ? 'jordan.ellis' : 'northbridge-runner-01' }
+      const minted = validJWT({ ...original, exp: Math.floor(Date.now() / 1000) - 1 })
+      const mintExternalTokens = vi.fn(async () => ({ subject: validJWT({ ...original, sub: 'jordan.ellis', exp: Math.floor(Date.now() / 1000) + 600 }), actor: validJWT({ ...original, sub: 'northbridge-runner-01', exp: Math.floor(Date.now() / 1000) + 600 }), [field]: minted }))
+      const expiredFlow = createRealFlow({ pingone: { ...pingone, mintExternalTokens } })
+      await expiredFlow.runStep('external-agent', refusal ? { refusal } : undefined)
+      const result = await expiredFlow.runStep('third-party-exchange')
+      expect(result).toMatchObject({ ok: false, status: 400, response: { error: 'expired_external_tokens', error_description: 'The external-agent tokens have expired. Mint a new pair before testing this exchange.' } })
+      expect(result.variantOutcome).toBe(refusal ? 'unknown' : undefined)
+      expect(result).not.toHaveProperty('refused')
+      expect(pingone.thirdPartyExchange).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('returns the exact sent form with credentials and every token redacted', async () => {
     const pair = validExternalPair()
     const mintExternalTokens = vi.fn(async () => pair)
@@ -300,6 +330,49 @@ describe('stubbed Real refusal variants', () => {
     expect(JSON.stringify(result)).not.toContain(pair.subject)
     expect(JSON.stringify(result)).not.toContain(pair.actor)
     expect(JSON.stringify(result)).not.toContain(Buffer.from('stub-concierge-client:stub-concierge-secret').toString('base64'))
+  })
+
+  it.each([new Error('socket closed'), new DOMException('timed out', 'TimeoutError')])('turns a Real openFlow transport failure into a structured reply: %s', async (error) => {
+    const fetchImpl = vi.fn(async () => { throw error })
+    const pingone = createPingOne({ envId: 'stub-environment', fetchImpl })
+    const flow = createRealFlow({ pingone })
+    const app = createApp({ realFlow: flow, runLogWrite: () => {} })
+    const response = await request(app).post('/api/flow/run').send({ step: 'sign-in' })
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ ok: false, status: 502, response: { error: 'signin_unreachable', error_description: 'The PingOne sign-in request did not complete. Retry sign-in.' } })
+  })
+
+  it.each([null, 'unknown-iss'])('accepts an unexpired pair at the exchange for %s', async (refusal) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T16:00:00Z'))
+    try {
+      const now = Math.floor(Date.now() / 1000)
+      const pair = validExternalPair(refusal ? 'https://unregistered-issuer.invalid' : undefined, now + 600)
+      const pingone = { ...stubPingOne(), mintExternalTokens: vi.fn(async () => pair) }
+      const flow = createRealFlow({ pingone })
+      await flow.runStep('external-agent', refusal ? { refusal } : undefined)
+      expect(await flow.runStep('third-party-exchange')).toMatchObject({ ok: true, status: 200 })
+      expect(pingone.thirdPartyExchange).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['submitFlow', 'resumeFlow'])('turns a Real %s transport failure into a structured sign-in reply', async (operation) => {
+    const error = new DOMException('timed out', 'TimeoutError')
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.includes('/as/authorize')) return new Response(JSON.stringify({ id: 'stub-flow', status: 'USERNAME_PASSWORD_REQUIRED' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (operation === 'submitFlow' && url.includes('/flows/')) throw error
+      if (url.includes('/flows/')) return new Response(JSON.stringify({ id: 'stub-flow', status: 'COMPLETED' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      throw error
+    })
+    const pingone = createPingOne({ envId: 'stub-environment', fetchImpl })
+    const flow = createRealFlow({ pingone })
+    const app = createApp({ realFlow: flow, runLogWrite: () => {} })
+    expect((await request(app).post('/api/flow/run').send({ step: 'sign-in' })).body.ok).toBe(true)
+    const response = await request(app).post('/api/flow/sign-in-submit').send({ username: 'stub-user', password: 'stub-password' })
+    expect(response.status).toBe(200)
+    expect(response.body).toMatchObject({ ok: false, status: 502, response: { error: 'signin_unreachable', error_description: 'The PingOne sign-in request did not complete. Retry sign-in.' } })
   })
 
   it.each([new Error('socket closed'), new DOMException('timed out', 'TimeoutError')])('turns an exchange transport failure into a redacted Could not test reply: %s', async (error) => {

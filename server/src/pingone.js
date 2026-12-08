@@ -47,58 +47,72 @@ export function createPingOne({ envId, fetchImpl, externalSigner }) {
   const basic = (id, secret) => Buffer.from(`${id}:${secret}`).toString('base64')
 
   // Person sign-in via pi.flow native: open the flow (PKCE), then the UI submits credentials through us.
+  async function signInCall(call) {
+    try {
+      return await call()
+    } catch {
+      return { status: 502, transportError: true, error_description: 'The PingOne sign-in request did not complete. Retry sign-in.' }
+    }
+  }
+
   async function openFlow({ clientId, clientSecret, redirectUri, scope = 'openid mp:concierge', loginHint }) {
-    const codeVerifier = generateCodeVerifier()
-    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      scope,
-      response_mode: 'pi.flow',
-      code_challenge: codeChallenge,
-      code_challenge_method: 'S256',
+    return signInCall(async () => {
+      const codeVerifier = generateCodeVerifier()
+      const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
+      const params = new URLSearchParams({
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        scope,
+        response_mode: 'pi.flow',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+      })
+      if (loginHint) params.set('login_hint', loginHint)
+      const res = await fetchImpl(`${authBase}/as/authorize?${params}`, { headers: { Accept: '*/*' } })
+      const flow = await res.json().catch(() => null)
+      const setCookies = res.headers?.getSetCookie?.() ?? []
+      return { status: res.status, flow, cookies: setCookies, codeVerifier }
     })
-    if (loginHint) params.set('login_hint', loginHint)
-    const res = await fetchImpl(`${authBase}/as/authorize?${params}`, { headers: { Accept: '*/*' } })
-    const flow = await res.json().catch(() => null)
-    const setCookies = res.headers?.getSetCookie?.() ?? []
-    return { status: res.status, flow, cookies: setCookies, codeVerifier }
   }
 
   async function submitFlow({ flowId, cookies, body, contentType = 'application/json' }) {
-    const res = await fetchImpl(`${authBase}/flows/${flowId}`, {
-      method: 'POST',
-      headers: { 'Content-Type': contentType, Accept: '*/*', Cookie: cookies.join('; ') },
-      body: JSON.stringify(body),
+    return signInCall(async () => {
+      const res = await fetchImpl(`${authBase}/flows/${flowId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType, Accept: '*/*', Cookie: cookies.join('; ') },
+        body: JSON.stringify(body),
+      })
+      const flow = await res.json().catch(() => null)
+      const setCookies = res.headers?.getSetCookie?.() ?? []
+      return { status: res.status, flow, cookies: [...cookies, ...setCookies] }
     })
-    const flow = await res.json().catch(() => null)
-    const setCookies = res.headers?.getSetCookie?.() ?? []
-    return { status: res.status, flow, cookies: [...cookies, ...setCookies] }
   }
 
   async function resumeFlow({ flowId, cookies }) {
-    const res = await fetchImpl(`${authBase}/as/resume?flowId=${flowId}`, {
-      headers: { Accept: '*/*', Cookie: cookies.join('; ') },
+    return signInCall(async () => {
+      const res = await fetchImpl(`${authBase}/as/resume?flowId=${flowId}`, {
+        headers: { Accept: '*/*', Cookie: cookies.join('; ') },
+      })
+      const text = await res.text()
+      let code = ''
+      const ct = res.headers?.get('content-type') || ''
+      if (ct.includes('json')) {
+        try {
+          code = JSON.parse(text)?.authorizeResponse?.code || ''
+        } catch {
+          /* fall through */
+        }
+      }
+      if (!code && res.headers?.get('location')) {
+        try {
+          code = new URL(res.headers.get('location')).searchParams.get('code') || ''
+        } catch {
+          /* not a URL */
+        }
+      }
+      return { status: res.status, code }
     })
-    const text = await res.text()
-    let code = ''
-    const ct = res.headers?.get('content-type') || ''
-    if (ct.includes('json')) {
-      try {
-        code = JSON.parse(text)?.authorizeResponse?.code || ''
-      } catch {
-        /* fall through */
-      }
-    }
-    if (!code && res.headers?.get('location')) {
-      try {
-        code = new URL(res.headers.get('location')).searchParams.get('code') || ''
-      } catch {
-        /* not a URL */
-      }
-    }
-    return { status: res.status, code }
   }
 
   async function exchangeCode({ code, codeVerifier, redirectUri, clientId, clientSecret }) {

@@ -64,12 +64,12 @@ export const STEPS = [
       {
         id: 'actor-token-type-access',
         label: "Send actor_token_type=access_token",
-        expected: "refused by the authorization server: a third-party actor token must use the jwt type",
+        expected: "refused: must be urn:ietf:params:oauth:token-type:jwt for a third-party actor token",
       },
       {
         id: 'no-actor-token',
         label: 'Omit the actor_token',
-        expected: 'refused by the authorization server if a third-party exchange requires actor_token',
+        expected: 'refused: actor_token is required for a third-party exchange',
       },
     ],
   },

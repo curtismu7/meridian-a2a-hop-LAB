@@ -80,13 +80,15 @@ export function observeStep({ source, stepId, result, who = {} }) {
       detail: { status: result.status } })
   }
 
-  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token'].includes(result.response?.error)) {
-    const ok = result.status < 400
+  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'missing_external_tokens', 'expired_external_tokens'].includes(result.response?.error)) {
+    const variantOutcome = source === 'real' && stepId === 'third-party-exchange' ? result.variantOutcome : null
+    const ok = variantOutcome ? variantOutcome === 'accepted' : result.status < 400
+    const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : ok ? 'allowed' : 'refused'
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
-    out.push({ ...base, layer: 'agent', outcome: ok ? 'allowed' : 'refused', product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
+    out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
-      message: ok ? `Exchange ${what}: issued, acting for ${text(who.sub, 60)}` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      message: outcome === 'info' ? `Exchange ${what}: could not test the variant (${err.text || `HTTP ${result.status}`})` : ok ? `Exchange ${what}: issued, acting for ${text(who.sub, 60)}` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
       detail: { step: stepId, status: result.status, ...err.detail } })
   }
 
