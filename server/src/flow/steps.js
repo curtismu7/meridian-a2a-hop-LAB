@@ -64,12 +64,12 @@ export const STEPS = [
       {
         id: 'actor-token-type-access',
         label: "Send actor_token_type=access_token",
-        expected: "refused: must be urn:ietf:params:oauth:token-type:jwt for a third-party actor token",
+        expected: "refused: Provided token type must be urn:ietf:params:oauth:token-type:jwt",
       },
       {
         id: 'no-actor-token',
         label: 'Omit the actor_token',
-        expected: 'accepted: PingOne issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
+        expected: 'accepted: the mock PingOne simulation issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
       },
     ],
   },
@@ -111,7 +111,7 @@ export const STEPS = [
       {
         id: 'skip-concierge',
         label: "Skip the concierge: exchange the person's own token",
-        expected: 'refused at the door next step: 401 (required act.sub, test H-4)',
+        expected: 'accepted with no actor; the next door Send is refused once by the lab’s own claim check: 401 missing_act_sub',
       },
     ],
   },
@@ -137,12 +137,12 @@ export const STEPS = [
       {
         id: 'other-specialist-tool',
         label: "Another specialist's tool (take_guest_payment)",
-        expected: 'refused: the policy lists only this specialist\'s tools (test H-5)',
+        expected: 'refused by the lab’s own policy check: the policy lists only this specialist\'s tools (test H-5)',
       },
       {
         id: 'wrong-door',
         label: 'This token at another specialist\'s MCP endpoint (meridian-payments)',
-        expected: 'refused: 403 (aud is not scoped for that door, test H-7)',
+        expected: 'refused by the lab’s own claim check: 403 (aud is not scoped for that door, test H-7)',
       },
     ],
   },

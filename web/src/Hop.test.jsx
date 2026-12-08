@@ -102,6 +102,34 @@ describe('Real refusal presentation', () => {
     expect(screen.queryByText('200', { selector: '.status' })).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['unknown-iss', 'Refused by the Mock issuer (simulation)', 'The mock PingOne simulation refused'],
+    ['actor-token-type-access', 'Refused by the Mock issuer (simulation)', 'The mock PingOne simulation refused'],
+    ['no-actor-token', 'Accepted by the Mock issuer as expected', 'The mock PingOne simulation accepted'],
+    ['skip-concierge', 'Accepted by the Mock issuer as expected', 'The mock PingOne simulation accepted'],
+    ['no-actor-token', 'Refused by the Mock issuer (simulation)', 'The mock issuer refused the no-actor exchange'],
+  ])('identifies %s as simulated mock issuer behavior, not a live PingOne reply', (variant, heading, outcome) => {
+    render(<Hop step={step} state={{ ok: variant === 'skip-concierge' || outcome.includes('accepted'), status: outcome.includes('accepted') ? 200 : 400, refused: !outcome.includes('accepted'), variant, variantOutcome: outcome.includes('accepted') ? 'accepted' : 'refused', actClaimPresent: false, outcome, response: { error: 'invalid_request' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(heading)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).not.toHaveTextContent('Refused by PingOne')
+  })
+
+  it('labels the one-shot skip-concierge door refusal as the mock lab claim check', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', outcome: "The Mock lab's own claim check refused", refused: { status: 401, error: 'missing_act_sub' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent("Refused by the Mock lab's own claim check (simulation)")
+  })
+
+  it.each([
+    ['other-specialist-tool', 'policy'],
+    ['wrong-door', 'claim'],
+  ])('labels a simulated %s refusal as the mock lab %s check', (variant, check) => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant, variantOutcome: 'refused', variantChecker: 'lab', variantCheck: check, outcome: `The Mock lab's simulated local ${check} check refused this call.`, refused: { status: 403, error: 'refused' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent(`Refused by the Mock lab's own ${check} check (simulation)`)
+    expect(screen.getByTestId(`variant-outcome-mcp-payouts`)).not.toHaveTextContent(`Refused by the Mock lab's own ${check === 'claim' ? 'policy' : 'claim'} check`)
+  })
+
   it('keeps the existing object-shaped refusal status used by Mock doors', () => {
     render(<Hop step={step} state={{ ok: true, refused: { status: 403, reason: 'door denied' } }} onSend={() => {}} />)
     expect(screen.getByText('403', { selector: '.status' })).toBeInTheDocument()

@@ -75,14 +75,15 @@ function claimsOf(raw) {
 export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
   const noActorReply = result?.variant === 'no-actor-token' && result?.variantOutcome === 'accepted'
+  const heldReply = source === 'mock' && result?.variant === 'skip-concierge'
   // Mock normally redacts its token from the reply; its validated claim evidence is supplied separately.
   const variantClaims = result?.variantOutcome === 'accepted'
-    ? noActorReply && result.variantClaims !== undefined ? result.variantClaims : claimsOf(result.response?.access_token)
+    ? (noActorReply || heldReply) && result.variantClaims !== undefined ? result.variantClaims : claimsOf(result.response?.access_token)
     : null
   // A variant without valid claims cannot inherit an identity from the previous, unrelated token.
-  const subject = variantClaims?.sub ?? (noActorReply ? 'unknown' : who.sub)
+  const subject = variantClaims?.sub ?? ((noActorReply || heldReply) ? 'unknown' : who.sub)
   // When this token has no act claim there is no actor: never inherit one from the previous hop.
-  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : noActorReply ? null : who.actor
+  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : (noActorReply || heldReply) ? null : who.actor
   const actor = (variantClaims || noActorReply) && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
   const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
@@ -108,7 +109,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
       ? `Exchange ${what}: accepted as expected; the returned token has no act claim, so no agent identity is recorded for ${text(subject, 60)}. Consumers that need it must require act.sub`
       : noActor && variantClaims ? `Exchange ${what}: accepted, but the returned token unexpectedly contains act`
         : noActor ? `Exchange ${what}: accepted, but its returned claims could not be decoded; act absence could not be established`
-          : skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
+          : skipped ? source === 'mock' ? `Exchange ${what}: issued for ${text(subject, 60)}; the mock simulation accepted as expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
     out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)} act=${noActor ? variantClaims ? Object.hasOwn(variantClaims, 'act') ? 'present' : 'absent' : 'unknown' : 'unchanged'}`,
       message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
@@ -125,7 +126,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
         const status = result.refused?.status
         out.push({ ...base, layer: 'gateway', outcome: 'refused', product: 'lab mock Privilege door',
           line: `door layer=gateway check=${decisions.indexOf(failed) + 1} status=${lineValue(status, 4)}`,
-          message: `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
+          message: result.variant === 'skip-concierge' ? "The Mock lab's own claim check refused the actor-less token: required act.sub is missing. No real Privilege gateway was called" : result.variant ? `The Mock lab's simulated local ${result.variantCheck === 'claim' ? 'claim' : 'policy'} check refused ${result.variant} (HTTP ${status}, ${text(result.refused?.error, 60)}); no real Privilege gateway answered` : `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
           detail: { check: failed.id, status, error: result.refused?.error, checksPassed: passed } })
       } else if (decisions.length) {
         out.push({ ...base, layer: 'gateway', outcome: 'allowed', product: 'lab mock Privilege door',

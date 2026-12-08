@@ -51,6 +51,10 @@ domain that never issued it. Instead you establish **trust in the issuer** at Pi
 and `actor_token` in a token exchange. The actor chain is therefore built **at PingOne**, not
 at the gateway.
 
+## Mock refusal parity
+
+Every refusal button follows the measured Real outcome, but Mock is explicit that its issuer, claim checks and doors are simulations. "Trust an issuer that was never registered" arms a separate pair for one next exchange, which is refused `400 invalid_request` because the issuer has no Trusted Issuer assignment; an ordinary mint or Reset disarms it. The wrong actor type returns `Provided token type must be urn:ietf:params:oauth:token-type:jwt`. "Skip the concierge" holds its accepted actor-less token for one door Send, refused locally `missing_act_sub`, then the unchanged normal chain resumes. Another specialist's tool and the wrong door are refused by the lab's simulated local claim/policy check, never described as a live Privilege reply. The normal seven-step Mock run is unchanged.
+
 Known platform limitation (say it plainly in demos): Privilege's on-behalf-of exchange today
 has no actor_token option and is MCP-config only, not remote-agent (A2A). The demo's honest
 answer: the actor identity rides in the token minted at PingOne, and the doors check it as a

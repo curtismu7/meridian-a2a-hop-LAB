@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createNetguard } from './netguard.js'
 import { createWorkspaces, DEFAULT_WORKSPACE, WORKSPACE_HEADER } from './workspaces.js'
-import { createFlow } from './flow/orchestrator.js'
+import { createFlow, ExperimentBoundaryError } from './flow/orchestrator.js'
 import { createRealFlow } from './flow/realFlow.js'
 import { shelfInfo } from './shelfLink.js';
 import { createRunLog, observeStep, observeSignIn, buildRunRecord } from './runLog.js'
@@ -136,9 +136,11 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   })
 
   app.post('/api/flow/reset', (req, res) => {
-    flow.reset()
-    realFlow.reset()
-    runLog.reset()
+    if (req.workspaceId === DEFAULT_WORKSPACE) {
+      flow.reset()
+      realFlow.reset()
+      runLog.reset()
+    }
     res.json({ ok: true })
   })
 
@@ -150,7 +152,13 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   app.post('/api/flow/run', async (req, res) => {
     const { step, overrides } = req.body || {}
     const source = mode()
-    const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
+    let result
+    try {
+      result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides, { id: req.workspaceId })
+    } catch (e) {
+      if (!(e instanceof ExperimentBoundaryError)) throw e
+      return res.status(e.status).json({ ok: false, step, status: e.status, variant: overrides.refusal, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: e.code, error_description: e.message } })
+    }
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
     res.json(result)
   })
