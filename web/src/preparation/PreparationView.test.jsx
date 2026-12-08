@@ -16,6 +16,7 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 
 beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 
+
 describe('Console first preparation', () => {
   it('choosing a suggestion fills and sends once; unknown typed text still needs Send and posts nothing', async () => {
     let resolveRun
@@ -321,6 +322,8 @@ describe('Console first preparation', () => {
     fireEvent.click(step)
     expect(await screen.findByRole('alert')).toHaveTextContent('The next hop did not complete')
     expect(screen.queryByText('external-agent completed. The actual request and redacted evidence are below.')).not.toBeInTheDocument()
+    expect(screen.getAllByTestId('turn-answer-text').at(-1)).toHaveTextContent(/external-agent did not complete/)
+    expect(await screen.findByTestId('verdict-banner')).toHaveTextContent(/denied|refused/i)
     await act(async () => {})
     await waitFor(() => expect(onEvidence).toHaveBeenLastCalledWith(expect.objectContaining({ trace: refused.trace.map((entry) => expect.objectContaining({ id: entry.id, hopId: entry.hopId, tokens: [] })) })))
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
@@ -332,7 +335,7 @@ describe('Console first preparation', () => {
     expect(api.runConsolePreset).not.toHaveBeenCalled()
   })
 
-  it('5: reports an HTTP-200 refusal and clears a cancelled Step busy state on tab return', async () => {
+  it('5: reports an HTTP-200 refusal and keeps an issued Step locked on tab return', async () => {
     const executable = ['sign-in', 'external-agent', 'exchange-payouts', 'mcp-payouts'].map((id, index) => ({ id, n: index + 1, title: id, actors: [], status: ['sign-in', 'external-agent'].includes(id) ? 'completed' : 'not-run' }))
     const initial = { ...empty, hops: executable, trace: [{ id: 's1', hopId: 'sign-in', status: 'completed', detail: { request: { method: 'POST', grant_type: 'password' }, response: { status: 200 } } }] }
     const refused = { ...initial, hops: executable.map((hop) => hop.id === 'mcp-payouts' ? { ...hop, status: 'refused' } : hop), trace: [...initial.trace, { id: 'm1', hopId: 'mcp-payouts', status: 'refused', detail: { request: { method: 'POST', tool: 'query_account_payouts' }, response: { status: 403 } } }] }
@@ -350,31 +353,99 @@ describe('Console first preparation', () => {
     api.run.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     fireEvent.click(step)
     await waitFor(() => expect(step).toHaveAttribute('aria-disabled', 'true'))
-    // Return to the same mounted Console: the stale response no longer owns the control.
+    // Returning does not cancel the issued operation or permit a duplicate.
     view.rerender(<PreparationView source="mock" active={false} onReset={vi.fn()} />)
     expect(api.run).toHaveBeenCalledTimes(2)
     view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
+    await waitFor(() => expect(step).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(step)
+    expect(api.run).toHaveBeenCalledTimes(2)
     await act(async () => { resolveRun({ status: 200, body: { ok: true, status: 200 } }) })
     await waitFor(() => expect(step).not.toHaveAttribute('aria-disabled', 'true'))
   })
 
-  it('releases a pending prompt on tab return without accepting its late response', async () => {
+  it('5: releases a Step response that settles while inactive when the run is returned', async () => {
+    const executable = ['sign-in', 'external-agent'].map((id, n) => ({ id, n: n + 1, title: id, actors: [], status: 'not-run' }))
+    const finished = { ...empty, hops: executable.map((hop) => ({ ...hop, status: hop.id === 'sign-in' ? 'completed' : 'not-run' })), trace: [{ id: 's1', hopId: 'sign-in', status: 'completed', detail: { request: { method: 'POST', grant_type: 'password' }, response: { status: 200 } } }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: executable } })
+    let resolveRun
+    api.run.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
+    const view = render(<PreparationView source="mock" active onReset={vi.fn()} />)
+    const step = await screen.findByRole('button', { name: /^Step$/ })
+    await waitFor(() => expect(step).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(step)
+    await waitFor(() => expect(step).toHaveAttribute('aria-disabled', 'true'))
+    view.rerender(<PreparationView source="mock" active={false} onReset={vi.fn()} />)
+    api.consoleData.mockResolvedValue({ status: 200, body: finished })
+    await act(async () => { resolveRun({ status: 200, body: { ok: true, step: 'sign-in', status: 200 } }) })
+    view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
+    await waitFor(() => expect(step).not.toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(step)
+    await waitFor(() => expect(api.run).toHaveBeenCalledTimes(2))
+  })
+
+  it('5: keeps an issued preset pending on tab return so a duplicate is not queued', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
-    const view = render(<PreparationView source="mock" active={false} onReset={vi.fn()} />)
-    await screen.findByTestId('composer-input')
-    view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
+    const view = render(<PreparationView source="mock" onReset={vi.fn()} />)
     fireEvent.change(await screen.findByTestId('composer-input'), { target: { value: 'Show my recent payouts' } })
     fireEvent.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledOnce())
     view.rerender(<PreparationView source="mock" active={false} onReset={vi.fn()} />)
     view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
     await screen.findByTestId('console-view')
-    await waitFor(() => expect(screen.getByTestId('composer-send')).not.toBeDisabled())
+    await waitFor(() => expect(screen.getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(screen.getByTestId('composer-send'))
+    expect(api.runConsolePreset).toHaveBeenCalledOnce()
+    await act(async () => { resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) }) })
+    await waitFor(() => expect(screen.getByTestId('composer-send')).not.toHaveAttribute('aria-disabled', 'true'))
+  })
+
+  it('clears a pending prompt on a real mode-generation boundary without accepting its late response', async () => {
+    let resolveMock
+    api.runConsolePreset.mockReturnValueOnce(new Promise((resolve) => { resolveMock = resolve }))
+    const view = render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.change(await screen.findByTestId('composer-input'), { target: { value: 'Show my recent payouts' } })
+    fireEvent.click(screen.getByTestId('composer-send'))
+    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledOnce())
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, source: 'real' } })
+    api.runConsolePreset.mockResolvedValueOnce({ status: 200, body: runBody({ executed: ['s1'], data: { ...completed, source: 'real' } }) })
+    await act(async () => { view.rerender(<PreparationView source="real" onReset={vi.fn()} />) })
+    fireEvent.change(await screen.findByTestId('composer-input'), { target: { value: 'Show my recent payouts' } })
     fireEvent.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(2))
-    await act(async () => { resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) }) })
+    await act(async () => { resolveMock({ status: 200, body: runBody({ executed: ['s1'], data: completed }) }) })
+    expect(screen.getAllByTestId('turn-answer-text')).toHaveLength(1)
+    expect(api.consoleData).toHaveBeenCalledTimes(2)
   })
+
+  it.each(['completed', 'unclear'])('5: uses the latest door %s instead of an older refusal for summary status', async (outcome) => {
+    const hops = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], status: 'completed' },
+      { id: 'mcp-payouts', n: 6, title: 'Payouts door', actors: [], status: outcome },
+    ]
+    const door = (id, status, reason, http) => ({ id, hopId: 'mcp-payouts', status, reason, detail: { gatewayContacted: true, resultSource: 'gateway', response: { status: http }, request: { method: 'POST', tool: 'query_account_payouts' } } })
+    const initial = {
+      source: 'real', runId: 'g1', hops: hops.map((hop) => ({ ...hop, status: hop.id === 'sign-in' ? 'completed' : 'not-run' })), prompts: empty.promptCategories,
+      trace: [{ id: 's1', hopId: 'sign-in', status: 'completed', detail: { request: { method: 'POST', grant_type: 'password' }, response: { status: 200 } } }],
+    }
+    const data = { ...initial, hops, promptCategories: categories, trace: [...initial.trace, door('old', 'refused', 'The earlier door refused this call.', 403), door('latest', outcome, outcome === 'completed' ? 'The later door answered.' : 'The later door reply was unclear.', outcome === 'completed' ? 200 : 503)] }
+    api.consoleData.mockResolvedValueOnce({ status: 200, body: initial }).mockResolvedValue({ status: 200, body: data })
+    api.run.mockResolvedValue({ status: outcome === 'completed' ? 200 : 503, body: { ok: outcome === 'completed', step: 'mcp-payouts' } })
+    render(<PreparationView source="real" ready onReset={vi.fn()} />)
+    const step = await screen.findByRole('button', { name: /^Step$/ })
+    await waitFor(() => expect(step).not.toHaveAttribute('aria-disabled', 'true'))
+    await act(async () => { fireEvent.click(step) })
+    await waitFor(() => expect(screen.getByTestId('agent-status')).toHaveTextContent('Done'), { timeout: 10000 })
+    if (outcome === 'completed') {
+      expect(screen.getByTestId('verdict-banner')).toHaveAttribute('data-verdict', 'none')
+      expect(screen.getByTestId('verdict-banner')).not.toHaveTextContent('earlier door')
+    } else {
+      expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
+      expect(screen.getAllByTestId('turn-answer-text').at(-1)).toHaveTextContent('Payouts door did not complete.')
+      expect(api.run).toHaveBeenCalledWith('mcp-payouts', undefined)
+    }
+  }, 15000)
 
   it('5: does not start an extra Step after a refusal on the preceding exchange', async () => {
     const executable = ['sign-in', 'exchange-payouts', 'mcp-payouts'].map((id, index) => ({ id, n: index + 1, title: id, actors: [], status: id === 'sign-in' ? 'completed' : 'not-run' }))

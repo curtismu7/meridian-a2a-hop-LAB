@@ -72,10 +72,13 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const [stepBusy, setStepBusy] = useState(false)
   const selectedPreset = useRef(null)
   const historyRef = useRef(history)
+  const turnsRef = useRef(turns)
   historyRef.current = history
+  turnsRef.current = turns
   dataRef.current = data
   draftRef.current = draft
   const updateDraft = (value) => { draftRef.current = value; setDraft(value) }
+
   const live = useRevealedHops({ hops: run.hops, runKey: run.key, animate: run.key !== 'restored' })
 
   useEffect(() => {
@@ -144,7 +147,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }
 
   async function step() {
-    if (stepping.current || sending.current || turns.some((turn) => turn.working) || !ready) return
+    if (stepping.current || sending.current || turnsRef.current.some((turn) => turn.working) || !ready) return
     const next = nextExecutable(dataRef.current.hops)
     if (!next) return
     stepping.current = true
@@ -162,8 +165,11 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         if (generation.current !== token) return
         if (latest.status === 200 && latest.body?.source === source && latest.body.trace?.some((entry) => entry.hopId === next.id)) {
           const enriched = { ...latest.body, trace: safeConsoleTokens(latest.body.trace) }
+          const key = `step-${id}`
+          const hops = evidenceForTrace(enriched, enriched.trace.map((entry) => entry.id), enriched.trace)
           setData(enriched); onEvidenceRef.current?.(enriched)
-          setRun({ hops: evidenceForTrace(enriched, enriched.trace.map((entry) => entry.id), enriched.trace), key: `step-${id}`, recording: null })
+          setRun({ hops, key, recording: null })
+          setTurns((items) => [...items, { id: lastKey(id), you: null, who: 'Agent', text: `${next.title} did not complete. The reported failure is in this execution’s evidence.`, steps: hops, runKey: key }])
         }
         setError('The next hop did not complete. No new result is claimed; Step through shows the received failure.')
         return
@@ -183,9 +189,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       if (executed?.noCall) setWaiting(true)
       setTurns((items) => [...items, { id: lastKey(id), you: null, who: 'Agent', text: `${next.title} ${outcome}. The actual request and redacted evidence are below.`, outcome: executed?.verdict === 'deny' ? 'DENY' : undefined, steps: hops, runKey: key }])
     } finally {
-      // A return to this tab bumps the generation so an old request cannot
-      // replace fresh evidence. Only the current operation owns this busy flag.
-      if (generation.current === token) { stepping.current = false; if (activeRef.current) setStepBusy(false) }
+      // The own-generation guard prevents a stale reply releasing a newer lock;
+      // inactivity does not retain a lock after this operation has settled.
+      if (generation.current === token) { stepping.current = false; setStepBusy(false) }
     }
   }
 
@@ -221,23 +227,20 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     const returned = active && !wasActive.current
     wasActive.current = active
     if (!returned) return
-    const token = ++generation.current
-    // This tab owns every operation it started. Returning invalidates late
-    // replies and releases their locks; a fresh prompt/export/sign-in may start.
-    sending.current = false
-    stepping.current = false
-    setStepBusy(false)
-    setSignBusy(false)
-    setCaptureBusy(false)
-    setCaptureMessage('')
-    setTurns((items) => items.map((turn) => turn.working ? { ...turn, working: false, text: turn.text || 'The previous request was cancelled by leaving this tab. No new result is claimed.' } : turn))
-    void api.consoleData().then(({ status, body }) => {
+    const token = generation.current
+    // Tab navigation is not an execution boundary. Issued server work retains
+    // its lock and its same-generation result; releasing it would let another
+    // click queue the same hop. Refresh can wait until that work settles so it
+    // cannot compare a halfway-written request with older journal entries.
+    if (!stepping.current && !sending.current && !turnsRef.current.some((turn) => turn.working)) {
+      void api.consoleData().then(({ status, body }) => {
       if (generation.current !== token || status !== 200 || body?.source !== source) return
       const enriched = { ...body, trace: safeConsoleTokens(body.trace) }
       setData(enriched)
-      setRun({ hops: evidenceForTrace(enriched, (enriched.trace || []).map((entry) => entry.id), enriched.trace), key: `refreshed-${token}`, recording: null })
-      onEvidenceRef.current?.(enriched)
-    }).catch(() => {})
+        setRun({ hops: evidenceForTrace(enriched, (enriched.trace || []).map((entry) => entry.id), enriched.trace), key: `refreshed-${token}`, recording: null })
+        onEvidenceRef.current?.(enriched)
+      }).catch(() => {})
+    }
     if (!viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
     const control = [...viewRef.current.querySelectorAll('[data-testid=extra-view-switch]')]
       .find((element) => element.textContent === 'Console view')
@@ -295,14 +298,15 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     ? { ...turn, working: pending, steps: live.shown }
     : { ...turn, working: true, steps: live.shown, text: undefined, outcome: undefined, governance: undefined }
     : turn)
-  const refused = run.hops.some((hop) => hop.verdict === 'deny')
+  // Console keeps every execution in Trace, but its one status/decision is the
+  // newest reported one, not an older door refusal from another execution.
+  const latest = live.shown.findLast((hop) => hop.traceId && hop.verdict !== 'skip')
+    || turns.findLast((turn) => Array.isArray(turn.steps) && turn.steps.length && turn.runKey === run.key)?.steps?.findLast((hop) => hop.traceId && hop.verdict !== 'skip')
+  const refused = latest?.verdict === 'deny'
   const status = pending || live.playing ? 'running' : waiting ? 'waiting' : refused ? 'refused' : run.hops.length ? 'done' : 'ready'
-  const decision = waiting || !live.done || run.recording ? null : turns.at(-1)?.outcome === 'DENY'
-    ? { outcome: 'DENY', text: turns.at(-1).text }
-    : (() => {
-      const last = run.hops.find((hop) => hop.decision)
-      return last?.decision ? { outcome: last.decision.outcome, text: last.decision.reasons.join(' ') } : null
-    })()
+  const decision = waiting || !live.done || run.recording ? null : latest?.verdict === 'deny'
+    ? latest.decision ? { outcome: latest.decision.outcome, text: latest.decision.reasons.join(' ') } : { outcome: 'DENY', text: latest.note || 'The lab reported a refusal.' }
+    : latest?.decision ? { outcome: latest.decision.outcome, text: latest.decision.reasons.join(' ') } : null
   const headerExtra = <>
     {run.recording ? <RecordingBadge recordedAt={run.recording.recordedAt} /> : <span className="rec-badge" data-testid="made-up-badge">{source === 'mock' ? 'Made-up Mock data until a reviewed recording exists' : 'Real responses; redacted evidence'}</span>}
     {source === 'real' && presetsOf(data).some((preset) => preset.text === turns.filter((turn) => turn.you).at(-1)?.you) && live.done && !turns.at(-1)?.working && <button type="button" onClick={saveRecording} disabled={captureBusy} data-testid="save-recording">{captureBusy ? 'Exporting…' : 'Save as recording'}</button>}

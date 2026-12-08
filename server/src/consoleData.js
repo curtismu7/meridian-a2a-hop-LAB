@@ -120,6 +120,12 @@ function refusalReason(result) {
 
 export function consoleOutcome(result) {
   if (result?.piFlow || result?.needsMore) return 'awaiting-input'
+  // A named Real variant can be answered with an OAuth/server failure that the
+  // upstream adapter explicitly could not establish as a refusal. Never replace
+  // that measured outcome with a generic HTTP status inference.
+  // The local-backend variant reply explicitly could not test the live door.
+  if (result?.step === 'mcp-payouts' && result.variantOutcome === 'unknown' && !result.gatewayTrace) return 'unclear'
+  if (['third-party-exchange', 'exchange-payouts'].includes(result?.step) && result.variantOutcome === 'unknown') return 'unclear'
   // Mode changes deliberately null the credential while retaining this reply.
   // Without its token, the old sign-in is not a valid current generation.
   if (result?.step === 'sign-in' && result.ok === true && result.status === 200 && !result.response?.access_token) return 'unclear'
@@ -143,6 +149,8 @@ export function consoleReason(result) {
     return refusalReason(result)
   }
   if (outcome === 'unclear') {
+    if (result?.step === 'mcp-payouts' && result.variantOutcome === 'unknown' && !result.gatewayTrace) return 'The lab answered from its local backends; nothing was sent to the gateway, so the skip-concierge door result is unclear.'
+    if (['third-party-exchange', 'exchange-payouts'].includes(result?.step) && result.variantOutcome === 'unknown') return 'Could not establish whether this exchange was refused; no acceptance or refusal was reported.'
     if (result?.gatewayTrace?.[0] && (result.gatewayTrace[0].trace?.response === null || typeof result.gatewayTrace[0].status !== 'number')) return 'The call to the door did not complete, so there is no reply to show.'
     if (upstreamFailure(result.status) || upstreamFailure(result.gatewayTrace?.[0]?.status)) {
       if (result?.step === 'mcp-payouts') return `The door was unavailable or busy (HTTP ${Number.isInteger(result.gatewayTrace?.[0]?.status) ? result.gatewayTrace[0].status : result.status}). No permit or refusal was reported.`
@@ -230,11 +238,24 @@ function safeArguments(value, tool) {
 function consoleRequest(stepId, source, result, overrides = {}) {
   if (stepId === 'sign-in') return source === 'mock'
     ? { method: 'POST', grant_type: 'password', redacted: true }
-    : { method: 'GET', purpose: 'pi.flow sign-in' }
+    : result.piFlow
+      ? { method: 'GET', purpose: 'Open pi.flow sign-in' }
+      : Object.hasOwn(result, 'response') && result.step !== 'sign-in'
+        // The terminal signInSubmit route owns the code exchange. Its reply
+        // has no runStep tag, whether exchangeCode accepted or refused it.
+        ? { method: 'POST', grant_type: 'authorization_code', flow: 'pi.flow', redacted: true }
+        : { method: 'POST', purpose: 'pi.flow interaction; authorization-code exchange not reached', redacted: true }
   if (stepId === 'external-agent') return { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }
   if (stepId === 'third-party-exchange') {
     const request = exchangeShape(false, source)
-    if (overrides.request?.body) {
+    // Real refusals are built from the named server-side variant, not a browser
+    // request body. Preserve its actual actor fault without echoing its token.
+    if (source === 'real' && overrides.refusal === 'no-actor-token') {
+      delete request.actor_token
+      delete request.actor_token_type
+    } else if (source === 'real' && overrides.refusal === 'actor-token-type-access') {
+      request.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
+    } else if (overrides.request?.body) {
       const body = overrides.request.body
       const tokenTypes = ['urn:ietf:params:oauth:token-type:access_token', 'urn:ietf:params:oauth:token-type:jwt']
       if (tokenTypes.includes(body.subject_token_type)) request.subject_token_type = body.subject_token_type
