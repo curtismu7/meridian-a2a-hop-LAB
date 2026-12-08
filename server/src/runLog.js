@@ -79,8 +79,9 @@ export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
   const variantClaims = result?.variantOutcome === 'accepted' ? claimsOf(result.response?.access_token) : null
   const subject = variantClaims?.sub ?? who.sub
-  const variantActor = variantClaims?.act?.client_id || variantClaims?.act?.sub || (variantClaims?.act ? null : who.actor)
-  const actor = variantActor || subject || 'unknown'
+  // When this token has no act claim there is no actor: never inherit one from the previous hop.
+  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : who.actor
+  const actor = variantClaims && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
   const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
 
@@ -97,12 +98,14 @@ export function observeStep({ source, stepId, result, who = {} }) {
     const transportError = source === 'real' && ['exchange_unreachable', 'signin_unreachable'].includes(result.response?.error)
     const ok = variantOutcome ? variantOutcome === 'accepted' : result.status < 400
     const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : transportError ? 'info' : ok ? 'allowed' : 'refused'
-    const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : 'concierge to the payouts specialist'
+    const skipped = result.variant === 'skip-concierge'
+    const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : skipped ? 'person to the payouts specialist, skipping the concierge actor' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
+    const issued = skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
     out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
-      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? `Exchange ${what}: issued, acting for ${text(subject, 60)}` : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
-      detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, agent: actor } : {}) } })
+      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
   }
 
   if (stepId === 'mcp-payouts') {
@@ -137,22 +140,25 @@ export function observeStep({ source, stepId, result, who = {} }) {
         }
       }
     } else {
+      // The actor-less claim set belongs to this one door call only; it is not appended to the normal captured chain.
+      const doorClaims = result.variant === 'skip-concierge' ? result.variantClaims : null
+      const eventBase = result.variant === 'skip-concierge' ? { ...base, sub: doorClaims ? doorClaims.sub ?? 'unknown' : 'unknown', actor: doorClaims?.act?.client_id || doorClaims?.act?.sub || 'unknown' } : base
       const ex = result.gatewayTrace?.[0]
       if (ex && typeof ex.status === 'number') {
         const outcome = doorReplyOutcome(ex.status, result.response)
         const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : ''
-        out.push({ ...base, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
+        out.push({ ...eventBase, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
           line: `door layer=gateway reply status=${lineValue(ex.status, 4)}`,
-          message: `The door replied HTTP ${ex.status}${why}. This is the reply the lab received, not a gateway log line`,
+          message: `The Privilege gateway replied HTTP ${ex.status}${why} to the ${result.variant === 'skip-concierge' ? 'actor-less token call' : 'door call'}. This is the reply the lab received, not a gateway log line`,
           detail: { status: ex.status } })
       } else if (ex) {
-        out.push({ ...base, layer: 'gateway', outcome: 'info', level: 'WARN', result: 'no-reply', product: 'Privilege door reply',
+        out.push({ ...eventBase, layer: 'gateway', outcome: 'info', level: 'WARN', result: 'no-reply', product: 'Privilege door reply',
           line: 'door layer=gateway reply=none',
-          message: 'The call to the door did not complete, so there is no reply to show',
+          message: `The call to the Privilege gateway did not complete${result.variant === 'skip-concierge' ? ' with the actor-less token' : ''}, so there is no reply to show`,
           detail: {} })
       } else if (result.traceNote) {
         // The lab's own claim check, or the local-backends fallback: nothing reached the gateway, so no layer owns this decision.
-        out.push({ ...base, layer: null, outcome: result.refused ? 'refused' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
+        out.push({ ...eventBase, layer: null, outcome: result.refused ? 'refused' : result.variantOutcome === 'unknown' ? 'info' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
       }
     }
   }

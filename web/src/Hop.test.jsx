@@ -55,6 +55,27 @@ describe('Real refusal presentation', () => {
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
   })
 
+  it('attributes the actor-less door refusal to the lab claim check, not PingOne', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', outcome: "The lab's own claim check refused the actor-less token: required act.sub is missing.", refused: { status: 401, error: 'missing_act_sub' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent("Refused by the lab's own claim check:")
+    expect(screen.queryByTestId('variant-outcome-mcp-payouts')).not.toHaveTextContent('Refused by PingOne')
+    expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('missing_act_sub')
+  })
+
+  it('attributes an actor-less door refusal to the Privilege gateway when it replied', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: false, status: 401, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'gateway', outcome: 'The Privilege gateway refused the actor-less token.', response: { error: 'invalid_token' }, gatewayTrace: [{ status: 401, trace: { source: 'real', request: { method: 'POST', url: 'https://door-stub.example/mcp', headers: {}, body: {} }, response: { status: 401, headers: {}, body: {} }, decisions: [] } }] }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Refused by the Privilege gateway:')
+  })
+
+  it('says plainly when the Privilege gateway allows the actor-less token', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'allowed', variantChecker: 'gateway', outcome: 'The Privilege gateway allowed the actor-less token.', response: { result: { rows: [] } }, gatewayTrace: [{ status: 200, trace: { source: 'real', request: { method: 'POST', url: 'https://door-stub.example/mcp', headers: {}, body: {} }, response: { status: 200, headers: {}, body: {} }, decisions: [] } }] }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Allowed by the Privilege gateway:')
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).not.toHaveTextContent('Not refused')
+  })
+
   it('shows no new top-level status badge for an ordinary Mock exchange', () => {
     render(<Hop step={step} state={{ ok: false, status: 400, response: { error: 'invalid_request', error_description: 'actual mock refusal' } }} onSend={() => {}} />)
     expect(screen.queryByText('400', { selector: '.status' })).not.toBeInTheDocument()

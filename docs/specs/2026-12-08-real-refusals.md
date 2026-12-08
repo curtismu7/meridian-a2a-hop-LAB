@@ -24,6 +24,8 @@ The four issuer/exchange refusal buttons send their intended, server-built varia
 16. Missing/invalid captured inputs and `unsupported_real_override` create no PingOne exchange or response row. Ordinary and variant transport failures are informational, not refusals.
 17. Failed sign-in submission displays `response.error_description` before the generic fallback. An accepted variant's observability actor comes from its own returned token, despite not entering normal captured-token state.
 18. Audit all six `refusals` entries in `steps.js` and report per chip whether its Real request exercises the named fault. No chip may silently run the normal exchange or a different fault.
+19. When `skip-concierge` is accepted, PingOne's expected acceptance is explained at the exchange step. Its returned token is held outside the normal chain for exactly one following door Send. That Send uses the normal local/gateway path and plainly attributes acceptance or refusal to the component that actually replied. A second door Send, any other refusal chip, a new exchange, or Reset discards the held token. The talk track describes this two-step check.
+20. An accepted variant with no `act` claim records no actor, never the previous hop's identity. Its exchange message says the concierge was skipped.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.

@@ -4,6 +4,7 @@ import { createPingOne } from '../pingone.js'
 import { createDoors } from '../../../stub-issuer/doors.mjs' // reuse the same required-claims policy checks on real tokens
 import { createKeys } from '../../../stub-issuer/keys.mjs'
 import { realDoorExchange, failedDoorExchange } from '../doorTrace.js'
+import { doorReplyOutcome } from '../runLog.js'
 import { stepById } from './steps.js'
 
 const ISSUER = 'https://issuer.meridian.example' // only used to label mock tokens; real tokens carry PingOne iss
@@ -99,6 +100,15 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
   }
 
   async function runStep(stepId, overrides = {}) {
+    // An accepted actor-less token is an experiment, not the normal chain. Only a normal Send of step 6 may consume it.
+    // Other steps, request bodies, or door/tool variants disarm it. Only the fixed UI's payouts door/token/tool may carry it.
+    const supplied = overrides && typeof overrides === 'object' && !Array.isArray(overrides) ? overrides : {}
+    const door = supplied.body?.door || supplied.door
+    const tool = supplied.body?.tool || supplied.tool
+    const tokenRef = supplied.body?.token || supplied.token
+    const doorExperiment = stepId !== 'mcp-payouts' || supplied.refusal ||
+      (door && door !== 'meridian-payouts') || (tool && tool !== 'query_account_payouts') || (tokenRef && tokenRef !== '{token:payouts}')
+    if (doorExperiment) state.skipConciergeToken = null
     const C = (n) => process.env[`MERIDIAN_${n}_CLIENT_ID`]
     const S = (n) => process.env[`MERIDIAN_${n}_CLIENT_SECRET`]
 
@@ -204,7 +214,12 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         state.tokens.payouts = reply.access_token
         capture('Exchange: concierge -> payouts', reply.access_token)
       }
-      const outcome = accepted ? 'PingOne accepted this variant; it was not refused.'
+      if (variant === 'skip-concierge' && accepted && typeof reply.access_token === 'string' && reply.access_token) {
+        state.skipConciergeToken = reply.access_token
+      }
+      const outcome = accepted && variant === 'skip-concierge'
+        ? 'PingOne accepted the actor-less exchange as expected. The delegated-access check is at the next door Send, which uses this token once; the normal delegation chain is unchanged.'
+        : accepted ? 'PingOne accepted this variant; it was not refused.'
         : refused ? 'PingOne refused this OAuth token-exchange request.'
           : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
             : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
@@ -214,21 +229,27 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     if (stepId === 'mcp-payouts') {
       // Honor the same override shape as mock mode: overrides.body { door, token, tool } (the refusal chips use it).
       const body = overrides.body || {}
-      const doorId = body.door || 'meridian-payouts'
-      const token = body.token ? resolveTokenRef(body.token) : state.tokens.payouts
+      const doorId = body.door || overrides.door || 'meridian-payouts'
+      const actorless = !doorExperiment && (!body.token || body.token === '{token:payouts}') && typeof state.skipConciergeToken === 'string'
+      // Consume before any local check so a refusal or a malformed reply can never make the experiment repeat.
+      const heldToken = actorless ? state.skipConciergeToken : null
+      state.skipConciergeToken = null
+      const token = heldToken || (tokenRef ? resolveTokenRef(tokenRef) : state.tokens.payouts)
       if (!token) return { ok: false, step: stepId, status: 400, response: { error: 'no_payouts_token', error_description: 'Exchange for payouts first.' } }
-      const doorCheck = doors.checkDoorReal(doorId, token, body.tool || overrides.tool || 'query_account_payouts')
+      const tool = body.tool || overrides.tool || 'query_account_payouts'
+      const doorCheck = doors.checkDoorReal(doorId, token, tool)
+      const variant = actorless ? { variant: 'skip-concierge', variantChecker: 'lab', variantClaims: decode(heldToken) } : {}
       // Nothing below this line is sent to the gateway when this lab refuses first or no door URL is set: no trace, and the page says why.
-      if (doorCheck) return { ok: true, step: stepId, refused: doorCheck, traceNote: "This lab's own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here." }
+      if (doorCheck) return { ok: true, step: stepId, ...variant, ...(actorless ? { variantOutcome: 'refused', outcome: "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway: required act.sub is missing." } : {}), refused: doorCheck, traceNote: actorless ? "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway." : "This lab's own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here." }
       // Live door: POST the tools/call to the configured Privilege door URL. Until doors are registered,
       // return the tool result from the local backends and say so (honest banner covers mode).
       const doorUrl = process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL
       if (!doorUrl) {
         const { createBackends } = await import('../../../stub-issuer/backends.mjs')
         if (!state.backends) state.backends = createBackends()
-        return { ok: true, step: stepId, result: { status: 200, payouts: state.backends.queryAccountPayouts(overrides.arguments || { pageSize: 5 }), via: 'local backends (doors not registered yet)' }, traceNote: 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.' }
+        return { ok: true, step: stepId, ...variant, ...(actorless ? { variantOutcome: 'unknown', outcome: 'No Privilege gateway door is configured. The local backend answered, but that does not establish whether the gateway would allow the actor-less token.' } : {}), result: { status: 200, payouts: state.backends.queryAccountPayouts(overrides.arguments || { pageSize: 5 }), via: 'local backends (doors not registered yet)' }, traceNote: actorless ? 'No door URL is set, so the local backend answered the actor-less token call and nothing was sent to the gateway. No Privilege allow or refusal was established.' : 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.' }
       }
-      const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: overrides.tool || 'query_account_payouts', arguments: overrides.arguments || { pageSize: 5 } } }
+      const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: overrides.arguments || { pageSize: 5 } } }
       const traceStep = stepById(stepId)
       let res
       let text
@@ -240,11 +261,16 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         })
         text = await res.text()
       } catch (error) {
-        return { ok: false, step: stepId, status: 502, response: { error: 'door_unreachable', error_description: 'The call to the door did not complete.' }, gatewayTrace: [failedDoorExchange({ step: traceStep, url: doorUrl, token, rpc, error })] }
+        return { ok: false, step: stepId, ...(actorless ? { ...variant, variantChecker: 'gateway', variantOutcome: 'unknown', outcome: 'The Privilege gateway did not answer, so no allow or refusal was established for the actor-less token.' } : {}), status: 502, response: { error: 'door_unreachable', error_description: 'The call to the door did not complete.' }, gatewayTrace: [failedDoorExchange({ step: traceStep, url: doorUrl, token, rpc, error })] }
       }
       let response
       try { response = JSON.parse(text) } catch { response = {} }
-      return { ok: res.status < 400, step: stepId, status: res.status, response, gatewayTrace: [realDoorExchange({ step: traceStep, url: doorUrl, token, rpc, res, text })] }
+      const doorOutcome = doorReplyOutcome(res.status, response)
+      const gatewayOutcome = doorOutcome === 'info' ? 'unknown' : doorOutcome
+      const outcome = gatewayOutcome === 'allowed' ? 'The Privilege gateway allowed the actor-less token; its own gate did not require act.sub for this call.'
+        : gatewayOutcome === 'refused' ? `The Privilege gateway refused the actor-less token call (HTTP ${res.status}).`
+        : `The Privilege gateway answered HTTP ${res.status}, but that did not establish an allow or refusal for the actor-less token.`
+      return { ok: res.status < 400, step: stepId, ...(actorless ? { ...variant, variantChecker: 'gateway', variantOutcome: gatewayOutcome, outcome } : {}), status: res.status, response, gatewayTrace: [realDoorExchange({ step: traceStep, url: doorUrl, token, rpc, res, text })] }
     }
 
     return { ok: false, status: 404, error: 'unknown_step' }
@@ -302,6 +328,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     state.externalSubjectToken = null
     state.externalActorToken = null
     state.pendingUnknownIssuer = null
+    state.skipConciergeToken = null
   }
 
   return { runStep, signInSubmit, reset, get captured() { return captured } }
