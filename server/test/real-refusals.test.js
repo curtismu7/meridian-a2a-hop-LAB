@@ -545,6 +545,34 @@ describe('stubbed Real refusal variants', () => {
     expect(netguard.fetchImpl).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['undecodable token', 'not-a-jwt', {}],
+    ['missing actor', { sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'stub-payouts-client' }, {}],
+    ['insufficient scope', { sub: 'jordan.ellis', scope: 'mp:payments', client_id: 'stub-payouts-client', act: { sub: 'agent' } }, {}],
+    ['wrong client', { sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'another-client', act: { sub: 'agent' } }, {}],
+    ['disallowed tool', { sub: 'jordan.ellis', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'agent' } }, { tool: 'take_guest_payment' }],
+  ])('a Real local claim check attributes its %s reason to the lab, not Privilege', async (_case, claimsOrToken, change) => {
+    const payouts = typeof claimsOrToken === 'string' ? claimsOrToken : validJWT(claimsOrToken)
+    const person = validJWT({ sub: 'jordan.ellis' })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(payouts)] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const netguard = { fetchImpl: vi.fn() }
+    const flow = createRealFlow({ pingone, netguard })
+    await flow.runStep('sign-in')
+    await flow.signInSubmit({ username: 'stub-user', password: 'stub-password' })
+    await flow.runStep('external-agent')
+    await flow.runStep('exchange-payouts')
+    const result = await flow.runStep('mcp-payouts', { body: { door: 'meridian-payouts', token: '{token:payouts}', tool: 'query_account_payouts', ...change } })
+    expect(result.refused.reason).toMatch(/^The lab's own claim check refused the call:/)
+    expect(result.refused.reason).not.toMatch(/Privilege (?:refuses|requires)/)
+    expect(netguard.fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('consumes the unknown-issuer experiment without crediting a redirect or unexpected success to captured state', async () => {
     const pingone = stubPingOne({ thirdParty: [reply(302, {}), tokenReply('unexpected-accepted-token')] })
     const flow = createRealFlow({ pingone })

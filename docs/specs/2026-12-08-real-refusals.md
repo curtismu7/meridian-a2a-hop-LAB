@@ -28,6 +28,7 @@ The four issuer/exchange refusal buttons send their intended, server-built varia
 20. An accepted variant with no `act` claim records no actor, never the previous hop's identity. Its exchange message says the concierge was skipped.
 21. Disarming also invalidates an in-flight skip-concierge exchange: after Reset or a new exchange starts, its late accepted reply cannot arm a door token. A new sign-in submission clears the held token, so a following door Send cannot use the previous person's token.
 22. An indeterminate local outcome with no door URL is headed **Could not test**, not **Refused by the lab's own claim check**. The talk track states that a truly actor-less token always stops at the lab's claim check before reaching the gateway.
+23. Every Real local claim-check reason explicitly says the lab's own claim check refused the call; none says Privilege refused or required anything when the gateway was not called. All five branches are tested with zero gateway requests. Mock policy wording and the `Omit the actor_token` expectation remain unchanged.
 
 ## Unhappy paths
 - Real request overrides containing extra fields, another `grant_type`, another `scope`, body, URL, or headers return a clear local `unsupported_real_override` and make zero upstream calls.

@@ -69,13 +69,13 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
   }
 
   function checkDoorClaims(door, p, tool) {
-    if (!p) return { status: 401, error: 'invalid_token', reason: 'The token did not decode.' }
+    if (!p) return { status: 401, error: 'invalid_token', reason: "The lab's own claim check refused the call: the token did not decode." }
     if (!p.act || !p.act.sub) {
       // act.sub null is what PingOne issues when no actor rode the exchange (measured live) - same refusal.
       return {
         status: 401,
         error: 'missing_act_sub',
-        reason: `Privilege requires act.sub on this door. A person's own token is refused: it checks the person, not the chain. (test H-4)`,
+        reason: `The lab's own claim check refused the call: this door requires act.sub. A person's own token checks the person, not the chain. (test H-4)`,
       }
     }
     const scopeName = door.tools.includes('query_account_payouts') ? 'mp:payouts' : 'mp:payments'
@@ -84,21 +84,21 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       return {
         status: 403,
         error: 'insufficient_scope',
-        reason: `This token is not scoped for this specialist's door (aud ${JSON.stringify(p.aud)}, scope ${p.scope || 'none'}). (test H-7)`,
+        reason: `The lab's own claim check refused the call: this token is not scoped for this specialist's door (aud ${JSON.stringify(p.aud)}, scope ${p.scope || 'none'}). (test H-7)`,
       }
     }
     if (p.client_id !== door.requiredClientId) {
       return {
         status: 403,
         error: 'not_scoped_for_specialist',
-        reason: `This token was issued to another client (client_id ${p.client_id ?? 'absent'}); the policy lists only ${door.requiredClientId}'s tools. (test H-3)`,
+        reason: `The lab's own claim check refused the call: this token was issued to another client (client_id ${p.client_id ?? 'absent'}); this door's claim check lists only ${door.requiredClientId}'s tools. (test H-3)`,
       }
     }
     if (tool && !door.tools.includes(tool)) {
       return {
         status: 403,
         error: 'tool_not_allowed',
-        reason: `Privilege refuses: the policy lists only this specialist's tools, and ${tool} is not one. (test H-5)`,
+        reason: `The lab's own claim check refused the call: this door's claim check lists only this specialist's tools, and ${tool} is not one. (test H-5)`,
       }
     }
     return null
