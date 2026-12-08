@@ -180,14 +180,17 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   })
 
   app.post('/api/console-data/run', async (req, res) => {
+    // The preset, engine and journal all stay in one mode for this whole action.
+    const source = mode()
     const result = await runConsolePreset({
-      source: mode(), id: req.body?.presetId,
-      runStep: (step, overrides) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId }),
-      signedIn: () => runLog.signInFor(mode(), req.workspaceId),
+      source, id: req.body?.presetId,
+      runStep: (step, overrides) => executeStep({ source, step, overrides, workspaceId: req.workspaceId }),
+      signedIn: () => runLog.signInFor(source, req.workspaceId),
     })
     if (!result) return res.status(404).json({ error: 'unknown_console_preset' })
     res.set('Cache-Control', 'no-store')
-    res.status(result.pending ? 202 : 200).json({ ...result, data: consoleDataFor(req) })
+    const data = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: runLog.stepsForSource(source, req.workspaceId) })
+    res.status(result.pending ? 202 : 200).json({ ...result, data })
   })
 
   // Run observability (rule 27): what each layer left behind for the CURRENT run, in the current mode. Mock rows are simulated

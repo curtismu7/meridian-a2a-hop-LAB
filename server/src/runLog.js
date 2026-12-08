@@ -114,7 +114,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
       detail: { status: result.status } })
   }
 
-  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token'].includes(result.response?.error)) {
+  if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'stale_run'].includes(result.response?.error)) {
     const ok = result.status < 400
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)

@@ -149,10 +149,11 @@ export function createFlow() {
     const res = await sendJson(req)
 
     if (res.status === 200 && res.json?.access_token) {
-      const renewsChain = stepId === 'sign-in' && Boolean(state.tokens?.person)
+      // A repeated Mock sign-in keeps the still-valid external exchange inputs.
+      // The next explicit third-party exchange starts the new descendant chain.
+      if (stepId === 'third-party-exchange') state.staleTokens = false
       const tokenKey = stepId === 'sign-in' ? 'person' : stepId === 'third-party-exchange' ? 'concierge' : 'payouts'
       state.tokens = { ...(state.tokens ?? {}), [tokenKey]: res.json.access_token }
-      if (renewsChain) state.staleTokens = true
       capture(step.title, res.json.access_token)
     }
     return { ok: res.status < 400, step: stepId, status: res.status, response: res.json, request: req }
