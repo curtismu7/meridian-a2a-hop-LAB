@@ -60,11 +60,11 @@ describe('third-party exchange (external agent)', () => {
     })
   })
 
-  it('restores both third-party expected strings byte-compatible with main', async () => {
+  it('describes acceptance and missing actor attribution for the no-actor experiment', async () => {
     const res = await steps()
     expect(res.body.steps.find((step) => step.id === 'third-party-exchange').refusals.map(({ expected }) => expected)).toEqual([
       'refused: must be urn:ietf:params:oauth:token-type:jwt for a third-party actor token',
-      'refused: actor_token is required for a third-party exchange',
+      'accepted: PingOne issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
     ])
   })
 
@@ -92,19 +92,41 @@ describe('third-party exchange (external agent)', () => {
     expect(ext.subject).toMatch(/\./)
   })
 
-  it.each([
-    ['actor-token-type-access', /must be urn:ietf:params:oauth:token-type:jwt/],
-    ['no-actor-token', /actor_token is required/],
-  ])('preserves the UI Mock refusal for named ID %s without capturing a token', async (refusal, description) => {
+  it('preserves the actor-token-type Mock refusal without capturing a token', async () => {
     await mintExternal()
     const normal = await run({ step: 'third-party-exchange', overrides: {} })
     expect(normal.body.status).toBe(200)
     const before = await request(app).get('/api/flow/captured')
-    const res = await run({ step: 'third-party-exchange', overrides: { refusal } })
+    const res = await run({ step: 'third-party-exchange', overrides: { refusal: 'actor-token-type-access' } })
     expect(res.body.status).toBe(400)
-    expect(res.body.response.error_description).toMatch(description)
+    expect(res.body.response.error_description).toMatch(/must be urn:ietf:params:oauth:token-type:jwt/)
     const after = await request(app).get('/api/flow/captured')
     expect(after.body).toEqual(before.body)
+  })
+
+  it('accepts the named no-actor experiment with measured claims and preserves the normal chain', async () => {
+    await mintExternal()
+    const normal = await run({ step: 'third-party-exchange' })
+    expect(normal.body.status).toBe(200)
+    const before = await request(app).get('/api/flow/captured')
+    const res = await run({ step: 'third-party-exchange', overrides: { refusal: 'no-actor-token' } })
+    expect(res.body).toMatchObject({ ok: true, status: 200, variant: 'no-actor-token', refused: false, variantOutcome: 'accepted', variantClaims: { sub: 'jordan', aud: 'meridian-concierge', scope: 'mp:concierge' }, actClaimPresent: false })
+    expect(res.body.variantClaims).not.toHaveProperty('act')
+    expect(res.body.outcome).toMatch(/accepted as expected/i)
+    expect(res.body.outcome).toMatch(/nothing records which agent acted/i)
+    expect(res.body.outcome).toMatch(/require act\.sub/i)
+    expect((await request(app).get('/api/flow/captured')).body).toEqual(before.body)
+
+    const record = await request(app).get('/api/run-observability')
+    const row = record.body.rows.filter((item) => item.layer === 'agent').at(-1)
+    expect(row).toMatchObject({ layer: 'agent', origin: 'simulated', outcome: 'allowed', detail: { actClaimPresent: false } })
+    expect(row.message).toMatch(/accepted as expected/i)
+    expect(row.message).toMatch(/no act claim/i)
+    expect(JSON.stringify(record.body)).not.toContain(res.body.response.access_token)
+    const following = await run({ step: 'third-party-exchange' })
+    expect(following.body.status).toBe(200)
+    expect(following.body).not.toHaveProperty('variant')
+    expect((await request(app).get('/api/flow/captured')).body.tokens.at(-1).decoded.act.sub).toBe('northbridge-runner-01')
   })
 
   it('refuses actor_token_type=access_token (measured PingOne behavior)', async () => {
@@ -131,7 +153,7 @@ describe('third-party exchange (external agent)', () => {
     expect(res.body.response.error_description).toMatch(/must be urn:ietf:params:oauth:token-type:jwt/)
   })
 
-  it('refuses a missing actor_token', async () => {
+  it('accepts a missing actor_token and issues no act claim', async () => {
     await mintExternal()
     const res = await run({
       step: 'third-party-exchange',
@@ -144,12 +166,15 @@ describe('third-party exchange (external agent)', () => {
             grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
             subject_token: '{external_subject_token}',
             subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+            scope: 'mp:concierge',
           },
         },
       },
     })
-    expect(res.body.status).toBe(400)
-    expect(res.body.response.error_description).toMatch(/actor_token is required/)
+    expect(res.body.status).toBe(200)
+    const token = JSON.parse(Buffer.from(res.body.response.access_token.split('.')[1], 'base64url').toString('utf8'))
+    expect(token).not.toHaveProperty('act')
+    expect(token.scope).toBe('mp:concierge')
   })
 
   it('refuses an unknown issuer (no trusted-issuer row)', async () => {

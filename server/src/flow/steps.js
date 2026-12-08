@@ -69,7 +69,7 @@ export const STEPS = [
       {
         id: 'no-actor-token',
         label: 'Omit the actor_token',
-        expected: 'refused: actor_token is required for a third-party exchange',
+        expected: 'accepted: PingOne issues a token without act; nothing records which agent acted, so consumers that need that identity must require act.sub',
       },
     ],
   },

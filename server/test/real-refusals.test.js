@@ -120,14 +120,50 @@ describe('stubbed Real refusal variants', () => {
     expect(result).toMatchObject({ ok: false, status: 400, response: upstream })
   })
 
-  it('omits the actor token and its type and shows the actual refusal', async () => {
+  it('omits the actor token and reports an actual PingOne refusal plainly', async () => {
     const upstream = { error: 'invalid_request', error_description: 'Actual missing-actor answer.' }
     const pingone = stubPingOne({ thirdParty: [reply(400, upstream)] })
     const flow = createRealFlow({ pingone })
     await flow.runStep('external-agent')
     const result = await flow.runStep('third-party-exchange', { refusal: 'no-actor-token' })
     expect(pingone.thirdPartyExchange).toHaveBeenLastCalledWith(expect.objectContaining({ actorToken: undefined, actorTokenType: undefined }))
-    expect(result).toMatchObject({ ok: false, status: 400, response: upstream })
+    expect(result).toMatchObject({ ok: false, status: 400, response: upstream, variantOutcome: 'refused', outcome: 'PingOne refused the no-actor exchange; acceptance was expected. This is an actual refusal, not the measured behavior.' })
+    expect(result).not.toHaveProperty('variantClaims')
+  })
+
+  it('accepts the no-actor experiment, decodes its returned claims, and preserves the normal chain', async () => {
+    const normalToken = validJWT({ sub: 'jordan.ellis', aud: 'meridian-api', scope: 'mp:concierge', act: { sub: 'northbridge-runner-01' } })
+    const acceptedToken = validJWT({ sub: 'jordan.ellis', aud: 'meridian-api', scope: 'mp:concierge' })
+    const pingone = stubPingOne({ thirdParty: [tokenReply(normalToken), tokenReply(acceptedToken), tokenReply(normalToken)] })
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    await flow.runStep('third-party-exchange')
+    const capturedBefore = structuredClone(flow.captured)
+    const result = await flow.runStep('third-party-exchange', { refusal: 'no-actor-token' })
+    expect(result).toMatchObject({ ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', refused: false, variantClaims: { sub: 'jordan.ellis', aud: 'meridian-api', scope: 'mp:concierge' }, actClaimPresent: false })
+    expect(result.outcome).toBe('PingOne accepted as expected and issued a token without act. Nothing records which agent acted; consumers that need that identity must require act.sub. The normal delegation chain is unchanged, and this experiment was not sent to a door.')
+    expect(result.variantClaims).not.toHaveProperty('act')
+    expect(flow.captured).toEqual(capturedBefore)
+    const following = await flow.runStep('third-party-exchange')
+    expect(following).not.toHaveProperty('variant')
+    expect(following.status).toBe(200)
+    expect(flow.captured.at(-1).raw).toBe(normalToken)
+    expect(pingone.thirdPartyExchange.mock.calls[2][0].actorTokenType).toBe('urn:ietf:params:oauth:token-type:jwt')
+  })
+
+  it.each([
+    ['with act', validJWT({ sub: 'jordan.ellis', act: { sub: 'unexpected-agent' } }), true, /unexpectedly contains act/],
+    ['undecodable', 'not-a-jwt', undefined, /could not be decoded/i],
+    ['an array payload', validJWT([]), undefined, /could not be decoded/i],
+    ['a primitive payload', validJWT('text'), undefined, /could not be decoded/i],
+  ])('does not claim act is absent when the accepted response is %s', async (_case, token, actClaimPresent, outcome) => {
+    const pingone = stubPingOne({ thirdParty: [tokenReply(token)] })
+    const flow = createRealFlow({ pingone })
+    await flow.runStep('external-agent')
+    const result = await flow.runStep('third-party-exchange', { refusal: 'no-actor-token' })
+    expect(result.actClaimPresent).toBe(actClaimPresent)
+    expect(result.outcome).toMatch(outcome)
+    expect(result.outcome).not.toMatch(/issued a token without act/i)
   })
 
   it('defers the unknown-issuer exchange, consumes a separate untrusted pair, and preserves normal state', async () => {

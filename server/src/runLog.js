@@ -15,6 +15,7 @@
 // A test runs every line through the shared classify() for every product and expects null.
 import { createRunObservability } from './runObservability.js'
 import { readersFromEnv } from './runObservabilityReaders.js'
+import { noActorEvidence } from './flow/noActor.js'
 
 const CAP = 200
 const text = (v, n = 240) => String(v ?? '').replace(/[\r\n\t]+/g, ' ').slice(0, n)
@@ -68,20 +69,21 @@ export function doorReplyOutcome(status, body) {
 // who: { sub, actor } read from the newest captured token (a decoded claim set, never the token). An accepted variant is not captured;
 // its row instead uses the claims from that reply's own token, never a previous hop's identity.
 function claimsOf(raw) {
-  try {
-    return JSON.parse(Buffer.from(raw.split('.')[1], 'base64url').toString('utf8'))
-  } catch {
-    return null
-  }
+  return noActorEvidence(raw).variantClaims ?? null
 }
 
 export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
-  const variantClaims = result?.variantOutcome === 'accepted' ? claimsOf(result.response?.access_token) : null
-  const subject = variantClaims?.sub ?? who.sub
+  const noActorReply = result?.variant === 'no-actor-token' && result?.variantOutcome === 'accepted'
+  // Mock normally redacts its token from the reply; its validated claim evidence is supplied separately.
+  const variantClaims = result?.variantOutcome === 'accepted'
+    ? noActorReply && result.variantClaims !== undefined ? result.variantClaims : claimsOf(result.response?.access_token)
+    : null
+  // A variant without valid claims cannot inherit an identity from the previous, unrelated token.
+  const subject = variantClaims?.sub ?? (noActorReply ? 'unknown' : who.sub)
   // When this token has no act claim there is no actor: never inherit one from the previous hop.
-  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : who.actor
-  const actor = variantClaims && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
+  const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : noActorReply ? null : who.actor
+  const actor = (variantClaims || noActorReply) && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
   const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
 
@@ -101,11 +103,16 @@ export function observeStep({ source, stepId, result, who = {} }) {
     const skipped = result.variant === 'skip-concierge'
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : skipped ? 'person to the payouts specialist, skipping the concierge actor' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
-    const issued = skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
+    const noActor = result.variant === 'no-actor-token'
+    const issued = noActor && variantClaims && Object.hasOwn(variantClaims, 'act') === false
+      ? `Exchange ${what}: accepted as expected; the returned token has no act claim, so no agent identity is recorded for ${text(subject, 60)}. Consumers that need it must require act.sub`
+      : noActor && variantClaims ? `Exchange ${what}: accepted, but the returned token unexpectedly contains act`
+        : noActor ? `Exchange ${what}: accepted, but its returned claims could not be decoded; act absence could not be established`
+          : skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
     out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
-      line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
+      line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)} act=${noActor ? variantClaims ? Object.hasOwn(variantClaims, 'act') ? 'present' : 'absent' : 'unknown' : 'unchanged'}`,
       message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
-      detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
+      detail: { step: stepId, status: result.status, ...err.detail, ...(noActor ? { actClaimPresent: variantClaims ? Object.hasOwn(variantClaims, 'act') : null } : {}), ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
   }
 
   if (stepId === 'mcp-payouts') {

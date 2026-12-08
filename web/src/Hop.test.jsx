@@ -25,10 +25,17 @@ describe('Real refusal presentation', () => {
     expect(onSend.mock.calls[0][2]).toBeUndefined()
   })
 
-  it('says the variant was not refused when the upstream accepted it', () => {
-    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, variantOutcome: 'accepted', outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
-    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Not refused')
-    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('PingOne accepted this variant; it was not refused.')
+  it('labels expected no-actor acceptance and shows returned claims without exposing its token tab', () => {
+    const state = { ok: true, status: 200, refused: false, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false, variantClaims: { sub: 'jordan.ellis', aud: 'meridian-api', scope: 'mp:concierge' }, outcome: 'PingOne accepted as expected and issued a token without act.', response: { access_token: 'not-shown-as-claims', token_type: 'Bearer' } }
+    render(<Hop step={step} state={state} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Accepted as expected')
+    expect(screen.getByTestId('variant-claims-third-party-exchange')).toHaveTextContent('act claim: absent')
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-api')
+    expect(screen.getByTestId('result-third-party-exchange')).not.toHaveTextContent('not-shown-as-claims')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('jordan.ellis')
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-api')
+    expect(screen.getByTestId('result-third-party-exchange')).not.toHaveTextContent('not-shown-as-claims')
   })
 
   it('shows an unknown-issuer mint as armed for the next exchange, not as a refused exchange', () => {

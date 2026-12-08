@@ -8,6 +8,7 @@ import { resolvePlaceholders } from './placeholders.js'
 import { decide } from './router.js'
 import { STEPS, stepById } from './steps.js'
 import { mockDoorExchange } from '../doorTrace.js'
+import { noActorEvidence } from './noActor.js'
 
 export function createFlow() {
   const issuer = createIssuer()
@@ -75,14 +76,13 @@ export function createFlow() {
       if (!decodedExt || !issuer.trustedIssuers.has(decodedExt.iss)) {
         return { status: 400, json: { error: 'invalid_grant', error_description: 'Unknown issuer: no trusted-issuer row for it.' } }
       }
-      const decodedActor = decode(form.actor_token)
+      const decodedActor = form.actor_token ? decode(form.actor_token) : null
       const at = await issuer.issueAccessToken({
         sub: decodedExt.sub,
         client_id: 'meridian-concierge',
         aud: form.audience || 'meridian-concierge',
         scope: form.scope || '',
-        act_sub: decodedActor?.agent_id || 'external-agent',
-        act_client_id: decodedExt.iss,
+        ...(decodedActor ? { act_sub: decodedActor.agent_id || 'external-agent', act_client_id: decodedExt.iss } : {}),
       })
       return { status: 200, json: { access_token: at, token_type: 'Bearer', expires_in: 300, issued_token_type: 'urn:ietf:params:oauth:token-type:access_token' } }
     }
@@ -139,8 +139,9 @@ export function createFlow() {
     }
 
     const request = { ...step.request, ...overrides.request }
+    const noActor = stepId === 'third-party-exchange' && overrides.refusal === 'no-actor-token'
     if (stepId === 'third-party-exchange' && ['actor-token-type-access', 'no-actor-token'].includes(overrides.refusal)) {
-      // The browser sends named experiments; preserve the original Mock mutations without client-built requests.
+      // The browser sends named experiments; build their requests without client-built exchange fields.
       request.body = { ...request.body }
       if (overrides.refusal === 'actor-token-type-access') request.body.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
       else {
@@ -151,12 +152,20 @@ export function createFlow() {
     const req = resolvePlaceholders(request, { ...ctx(), tokens: state.tokens ?? {} })
     const res = await sendJson(req)
 
-    if (res.status === 200 && res.json?.access_token) {
+    if (res.status === 200 && res.json?.access_token && !noActor) {
       const tokenKey = stepId === 'sign-in' ? 'person' : stepId === 'third-party-exchange' ? 'concierge' : 'payouts'
       state.tokens = { ...(state.tokens ?? {}), [tokenKey]: res.json.access_token }
       capture(step.title, res.json.access_token)
     }
-    return { ok: res.status < 400, step: stepId, status: res.status, response: res.json, request: req }
+    // An accepted experiment exposes decoded claims only and never replaces the normal captured chain.
+    const evidence = noActor && res.status === 200 ? noActorEvidence(res.json?.access_token) : {}
+    const outcome = noActor && res.status === 200
+      ? evidence.actClaimPresent === false
+        ? 'The mock issuer accepted as expected and issued a token without act. Nothing records which agent acted; consumers that need that identity must require act.sub. The normal delegation chain is unchanged, and this experiment was not sent to a door.'
+        : evidence.actClaimPresent ? 'The exchange was accepted, but the returned token unexpectedly contains act; inspect its claims rather than assuming actor attribution is missing.'
+          : 'The exchange was accepted, but its returned claims could not be decoded, so act absence could not be established.'
+      : noActor ? 'The mock issuer refused the no-actor exchange; acceptance was expected. This is an actual refusal, not the measured behavior.' : undefined
+    return { ok: res.status < 400, step: stepId, ...(noActor ? { variant: 'no-actor-token', variantOutcome: res.status < 400 ? 'accepted' : 'refused', refused: res.status >= 400, outcome, ...evidence } : {}), status: res.status, response: res.json, request: req }
   }
 
   function ctx() {

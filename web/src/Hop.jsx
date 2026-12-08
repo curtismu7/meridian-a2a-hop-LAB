@@ -7,8 +7,15 @@ import GatewayTrace from './gateway-trace/GatewayTrace.jsx'
 // Keys that matter in this lab's payloads (the shared defaults - sub, act, aud, scope, grant_type, tokens - are already hot).
 const HOT = ['door', 'tool', 'audience', 'subject_token_type', 'actor_token_type']
 
+function noActorHeading(state) {
+  if (state.variantOutcome !== 'accepted' || state.variant !== 'no-actor-token') return null
+  return state.actClaimPresent === false ? 'Accepted as expected' : 'Accepted; inspect returned claims'
+}
+
 export default function Hop({ step, state, onSend }) {
   const [tab, setTab] = useState('result')
+  const noActorAccepted = state?.variant === 'no-actor-token' && state.variantOutcome === 'accepted'
+  const noActorClaims = noActorAccepted && state.variantClaims ? state.variantClaims : noActorAccepted ? 'The accepted reply did not contain decodable claims.' : undefined
   const request = state?.request ?? step.request
   const response = state?.response
   const refused = state?.refused && typeof state.refused === 'object' ? state.refused : null
@@ -72,11 +79,12 @@ export default function Hop({ step, state, onSend }) {
             {result?.status === 200 && <span className="status ok">200</span>}
           </div>
           {tab === 'result' && <>
-            {state?.variant && <p className="hop-blurb" data-testid={`variant-outcome-${step.id}`}><strong>{state.variant === 'skip-concierge' && step.id === 'mcp-payouts' ? { lab: state.variantOutcome === 'refused' ? "Refused by the lab's own claim check" : 'Could not test the Privilege gateway', gateway: state.variantOutcome === 'allowed' ? 'Allowed by the Privilege gateway' : state.variantOutcome === 'refused' ? 'Refused by the Privilege gateway' : 'Could not test the Privilege gateway' }[state.variantChecker] || 'Could not test the Privilege gateway' : { accepted: 'Not refused', refused: 'Refused by PingOne', unknown: 'Could not test' }[state.variantOutcome] || 'Could not test'}:</strong> {state.outcome}</p>}
+            {state?.variant && <p className="hop-blurb" data-testid={`variant-outcome-${step.id}`}><strong>{state.variant === 'skip-concierge' && step.id === 'mcp-payouts' ? { lab: state.variantOutcome === 'refused' ? "Refused by the lab's own claim check" : 'Could not test the Privilege gateway', gateway: state.variantOutcome === 'allowed' ? 'Allowed by the Privilege gateway' : state.variantOutcome === 'refused' ? 'Refused by the Privilege gateway' : 'Could not test the Privilege gateway' }[state.variantChecker] || 'Could not test the Privilege gateway' : { accepted: noActorHeading(state) || 'Not refused', refused: state.variant === 'no-actor-token' ? 'Refused by PingOne (unexpected)' : 'Refused by PingOne', unknown: 'Could not test' }[state.variantOutcome] || 'Could not test'}:</strong> {state.outcome}</p>}
+            {state?.variant === 'no-actor-token' && state.variantOutcome === 'accepted' && <p className="hop-blurb" data-testid={`variant-claims-${step.id}`}><strong>Returned-token evidence:</strong> act claim: {state.actClaimPresent === undefined ? 'not inspected (claims did not decode)' : state.actClaimPresent ? 'present (unexpected — inspect the claims)' : 'absent'}</p>}
             {state?.response?.next && <p className="hop-blurb" data-testid={`next-exchange-${step.id}`}><strong>Next exchange:</strong> {state.response.next}</p>}
-            <Json value={(state?.variant && step.id !== 'mcp-payouts') || state?.response?.next ? response : refused ?? result ?? response} label={refused ? 'Refused' : 'Result'} testId={`result-${step.id}`} hot={HOT} />
+            <Json value={noActorClaims ?? ((state?.variant && step.id !== 'mcp-payouts') || state?.response?.next ? response : refused ?? result ?? response)} label={noActorAccepted ? 'Returned claims (raw token not logged)' : refused ? 'Refused' : 'Result'} testId={`result-${step.id}`} hot={HOT} />
           </>}
-          {tab === 'tokens' && <Json value={state?.tokenView ?? 'No token captured on this hop.'} label="Tokens" />}
+          {tab === 'tokens' && <Json value={noActorClaims ?? state?.tokenView ?? 'No token captured on this hop.'} label={noActorAccepted ? 'Returned claims (raw token not logged)' : 'Tokens'} testId={noActorAccepted ? `result-${step.id}` : undefined} />}
           {tab === 'request' && <Json value={request} label="Request" hot={HOT} />}
         </div>
       )}

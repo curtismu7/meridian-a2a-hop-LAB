@@ -20,7 +20,9 @@ by the Privilege doors - and the wrong hop is refused, on purpose, on screen.
 3. **Third-party token exchange** - the external agent exchanges: `subject_token=platform
    JWT`, `actor_token=platform agent JWT`, `actor_token_type=urn:...jwt`. Out comes a
    domain token with `act.sub=<spiffe id>`. (Try it wrong: `actor_token_type=access_token`
-   is refused; an unknown `iss` is refused.)
+   is refused; an unknown `iss` is refused.) "Omit the actor_token" is accepted as expected:
+   PingOne issues a token without `act`. Nothing records which agent acted; consumers that
+   need that identity must require `act.sub`. This experiment is not sent to a door.
 4. **Concierge decides** - the concierge picks the specialist (payouts) for Jordan's intent.
 5. **Exchange: concierge -> payouts** - the person token is exchanged for a specialist token:
    audience `meridian-payouts-rs`, scope `mp:payouts`, `act.sub` = `meridian-concierge`.
