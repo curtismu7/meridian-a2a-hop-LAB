@@ -20,7 +20,9 @@ by the Privilege doors - and the wrong hop is refused, on purpose, on screen.
 3. **Third-party token exchange** - the external agent exchanges: `subject_token=platform
    JWT`, `actor_token=platform agent JWT`, `actor_token_type=urn:...jwt`. Out comes a
    domain token with `act.sub=<spiffe id>`. (Try it wrong: `actor_token_type=access_token`
-   is refused; an unknown `iss` is refused.)
+   is refused; an unknown `iss` is refused.) "Omit the actor_token" is accepted as expected:
+   PingOne issues a token without `act`. Nothing records which agent acted; consumers that
+   need that identity must require `act.sub`. This experiment is not sent to a door.
 4. **Concierge decides** - the concierge picks the specialist (payouts) for Jordan's intent.
 5. **Exchange: concierge -> payouts** - the person token is exchanged for a specialist token:
    audience `meridian-payouts-rs`, scope `mp:payouts`, `act.sub` = `meridian-concierge`.
@@ -48,6 +50,10 @@ domain that never issued it. Instead you establish **trust in the issuer** at Pi
 (trusted issuer: exact issuer string + JWKS), then accept its signed JWTs as `subject_token`
 and `actor_token` in a token exchange. The actor chain is therefore built **at PingOne**, not
 at the gateway.
+
+## Mock refusal parity
+
+Every refusal button follows the measured Real outcome, but Mock is explicit that its issuer, claim checks and doors are simulations. "Trust an issuer that was never registered" arms a separate pair for one next exchange, which is refused `400 invalid_request` because the issuer has no Trusted Issuer assignment; an ordinary mint or Reset disarms it. The wrong actor type returns `Provided token type must be urn:ietf:params:oauth:token-type:jwt`. "Skip the concierge" holds its accepted actor-less token for one door Send, refused locally `missing_act_sub`, then the unchanged normal chain resumes. Another specialist's tool and the wrong door are refused by the lab's simulated local claim check, never described as a live Privilege reply. The normal seven-step Mock run is unchanged.
 
 Known platform limitation (say it plainly in demos): Privilege's on-behalf-of exchange today
 has no actor_token option and is MCP-config only, not remote-agent (A2A). The demo's honest

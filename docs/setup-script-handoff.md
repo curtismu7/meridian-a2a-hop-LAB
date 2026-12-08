@@ -113,7 +113,7 @@ MERIDIAN_MCP_DOOR_PAYMENTS_URL  https://mcpgw.ai-demo.ping-devops.com/meridian-p
   images; a test pod pulling the image is a cheap pre-flight.
 - **SE cluster:** context `us`; deploy meridian-mcp in `ping-devops-cmuir` (that's the
   namespace the doors' backend URLs use; both gateway nodes serve every app).
-- **Token-exchange facts (measured):** without an actor, PingOne issues `act.sub = null`;
+- **Token-exchange facts for this follow-up (coordinator measurement):** the third-party exchange without an actor returns a token with no `act` claim. The lab reports the returned claims it actually decodes rather than assuming a shape for every exchange;
   the third-party actor token must ride as `actor_token` (jwt type) so `act.sub` maps.
 - **pi.flow:** the credential-submit content-type MUST be the vendor one
   (`application/vnd.pingidentity.usernamePassword.check+json`); plain JSON is refused.

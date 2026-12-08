@@ -6,6 +6,7 @@ import { createKeys } from '../../../stub-issuer/keys.mjs'
 import { realDoorExchange, failedDoorExchange } from '../doorTrace.js'
 import { doorReplyOutcome } from '../runLog.js'
 import { stepById } from './steps.js'
+import { noActorEvidence } from './noActor.js'
 
 const ISSUER = 'https://issuer.meridian.example' // only used to label mock tokens; real tokens carry PingOne iss
 // These OAuth errors describe a rejected token-exchange request, not a transport, client-authentication or server failure.
@@ -71,7 +72,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
   function checkDoorClaims(door, p, tool) {
     if (!p) return { status: 401, error: 'invalid_token', reason: "The lab's own claim check refused the call: the token did not decode." }
     if (!p.act || !p.act.sub) {
-      // act.sub null is what PingOne issues when no actor rode the exchange (measured live) - same refusal.
+      // The separate skip-concierge experiment may have act.sub null; either way, this door requires an actor.
       return {
         status: 401,
         error: 'missing_act_sub',
@@ -162,7 +163,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       if (!explicit) state.pendingUnknownIssuer = null
       const { subject, actor } = unknownPair ?? { subject: state.externalSubjectToken, actor: state.externalActorToken }
       if (typeof subject !== 'string' || !subject || (variant !== 'no-actor-token' && (typeof actor !== 'string' || !actor))) {
-        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
+        return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown', outcome: 'Could not test this exchange: mint external-agent tokens first.' } : {}), status: 400, response: { error: 'missing_external_tokens', error_description: 'Mint external-agent tokens before testing this exchange.' } }
       }
       const now = Math.floor(Date.now() / 1000)
       const expired = (raw) => {
@@ -185,11 +186,18 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       const reply = res.json && typeof res.json === 'object' && !Array.isArray(res.json) ? res.json : {}
       const ok = accepted
       if (!variant && accepted && reply.access_token) capture('Third-party exchange: external agent -> domain token', reply.access_token)
-      const outcome = accepted ? 'PingOne accepted this variant; it was not refused.'
-        : refused ? 'PingOne refused this OAuth token-exchange request.'
-          : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
-            : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
-      return { ok, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome } : {}), status: res.status, response: reply, request: res.request }
+      const evidence = variant === 'no-actor-token' && accepted ? noActorEvidence(reply.access_token) : {}
+      const outcome = variant === 'no-actor-token' && accepted
+        ? evidence.actClaimPresent === false
+          ? 'PingOne accepted as expected and issued a token without act. Nothing records which agent acted; consumers that need that identity must require act.sub. The normal delegation chain is unchanged, and this experiment was not sent to a door.'
+          : evidence.actClaimPresent ? 'PingOne accepted the no-actor exchange, but the returned token unexpectedly contains act; inspect its claims rather than assuming actor attribution is missing.'
+            : 'PingOne accepted the no-actor exchange, but its returned claims could not be decoded, so act absence could not be established.'
+        : variant === 'no-actor-token' && refused ? 'PingOne refused the no-actor exchange; acceptance was expected. This is an actual refusal, not the measured behavior.'
+          : accepted ? 'PingOne accepted this variant; it was not refused.'
+            : refused ? 'PingOne refused this OAuth token-exchange request.'
+              : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
+                : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
+      return { ok, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome, ...evidence } : {}), status: res.status, response: reply, request: res.request }
     }
 
     if (stepId === 'concierge-decides') {
@@ -206,8 +214,8 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       const person = state.tokens.person
       if (!person) return { ok: false, step: stepId, ...(variant ? { variant, variantOutcome: 'unknown', outcome: 'Could not test the skip-concierge variant: sign in first.' } : {}), status: 400, response: { error: 'no_person_token', error_description: variant ? 'Sign in first so the person token can be exchanged without a concierge actor.' : 'Sign in first.' } }
       // The third-party agent token rides as actor_token (jwt type): the resource's act attribute maps
-      // actorToken.sub, so the specialist token carries act.sub = the external agent. (MEASURED live:
-      // without an actor, PingOne issues act.sub = null.) The fixed skip-concierge fault omits that actor.
+      // actorToken.sub, so the specialist token carries act.sub = the external agent. The fixed
+      // skip-concierge fault omits that actor; its actual returned claims and next-door result are shown separately.
       const res = await getPingOne().specialistExchange({
         clientId: C('PAYOUTS'),
         clientSecret: S('PAYOUTS'),
@@ -225,13 +233,14 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       if (generation === skipConciergeGeneration && variant === 'skip-concierge' && accepted && typeof reply.access_token === 'string' && reply.access_token) {
         state.skipConciergeToken = reply.access_token
       }
+      const evidence = accepted && variant === 'skip-concierge' ? noActorEvidence(reply.access_token) : {}
       const outcome = accepted && variant === 'skip-concierge'
         ? 'PingOne accepted the actor-less exchange as expected. The delegated-access check is at the next door Send, which uses this token once; the normal delegation chain is unchanged.'
         : accepted ? 'PingOne accepted this variant; it was not refused.'
         : refused ? 'PingOne refused this OAuth token-exchange request.'
           : res.transportError ? 'Could not establish whether PingOne refused this variant because the exchange did not answer.'
             : `HTTP ${res.status}${reply.error ? ` (${reply.error})` : ''} could not establish whether PingOne refused this variant.`
-      return { ok: variant ? accepted : res.status < 400, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome } : {}), status: res.status, response: reply, request: res.request }
+      return { ok: variant ? accepted : res.status < 400, step: stepId, ...(variant ? { variant, refused, variantOutcome: accepted ? 'accepted' : refused ? 'refused' : 'unknown', outcome, ...evidence } : {}), status: res.status, response: reply, request: res.request }
     }
 
     if (stepId === 'mcp-payouts') {
