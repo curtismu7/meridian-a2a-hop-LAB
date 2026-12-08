@@ -11,6 +11,7 @@ import ShelfLink from "./components/ShelfLink.jsx";
 import VerifyMark from "./components/VerifyMark.jsx";
 import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx'
 import RunObservability from './run-observability/RunObservability.jsx'
+import { AIRLINE } from './brand/airlineBrand.js'
 // Opened from Customer Agent LAB (UC2.5 routes here): strip + header Back only. This lab is one fixed walkthrough with no scenario or
 // vertical to preselect, so nothing else changes.
 import ReturnLink from "./return-link/ReturnLink.jsx";
@@ -184,7 +185,7 @@ export default function App() {
       <header className="shell-bar">
         <span className="shell-brand">
           <span className="shell-logo" aria-hidden="true">wpt</span>
-          <h1>Meridian Pay A2A, one hop at a time</h1>
+          <h1>{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
           <span className={mode === 'real' ? 'shell-badge shell-badge--real' : 'shell-badge'} data-testid="mode-badge">
             {mode === 'real' ? 'Real' : 'Mock'}
           </span>

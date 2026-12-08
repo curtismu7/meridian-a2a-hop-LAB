@@ -1,4 +1,4 @@
-# Meridian Pay A2A LAB
+# PingAir Airlines A2A LAB
 
 Tier: Demo
 
@@ -12,7 +12,7 @@ and what the platform answers. The door hop also shows **What Privilege did** (r
 request, the exact response, and the decisions between them (the simulated door's checks in mock; a
 real gateway's answer marked inferred in real).
 
-Fictional brand: **Meridian Pay**, a payouts platform. Person **Jordan Ellis** asks a
+Fictional brand: **PingAir Airlines' payouts desk**. Person **Jordan Ellis** asks a
 concierge agent about payouts; specialists (`meridian-payouts`, `meridian-payments`)
 do the work; a platform-signed external agent acts for Jordan.
 

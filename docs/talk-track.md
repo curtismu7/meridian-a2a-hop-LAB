@@ -1,6 +1,6 @@
-# Talk track - Meridian Pay A2A, one hop at a time
+# Talk track - PingAir A2A, one hop at a time
 
-Fictional brand: **Meridian Pay**, a payouts platform for creators. Person: **Jordan Ellis**.
+Fictional brand: **PingAir Airlines' payouts desk**, which pays travel partners. Person: **Jordan Ellis**.
 The demo walks the delegation chain hop by hop; every hop is one form, prefilled from the
 step before, and every hop shows the token it carried.
 
@@ -12,7 +12,7 @@ by the Privilege doors - and the wrong hop is refused, on purpose, on screen.
 
 ## Hop list (mock mode today; real PingOne in Phase 2)
 
-1. **Sign in** - Jordan signs in to Meridian Pay (pi.flow-style native form). The access
+1. **Sign in** - Jordan signs in to PingAir Airlines (pi.flow-style native form). The access
    token says `sub=jordan`, `aud=meridian-web`.
 2. **External agent arrives** - the platform-signed agent (SPIFFE-style workload identity,
    signed by a *third-party* issuer) presents its JWT. Trust in that issuer was established

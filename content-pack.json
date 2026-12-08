@@ -1,7 +1,7 @@
 {
   "schema": "demo-content-pack/1",
   "id": "meridian-a2a-hop",
-  "title": "Meridian Pay A2A, one hop at a time: a delegated token chain you walk yourself",
+  "title": "PingAir A2A, one hop at a time: a delegated token chain you walk yourself",
   "version": "0.1.0",
   "source": {
     "repo": "curtismu7/meridian-a2a-hop-LAB",
@@ -10,7 +10,7 @@
   },
   "demo": {
     "id": "meridian-a2a-hop",
-    "name": "Meridian Pay A2A hop lab",
+    "name": "PingAir A2A hop lab",
     "catalog": "D110",
     "baseUrl": "http://127.0.0.1:7720",
     "doctor": "/api/health",

@@ -1,3 +1,5 @@
+import { AIRLINE } from './brand/airlineBrand.js'
+
 // Real-mode pi.flow credential form: the person types their credentials; they go to OUR server,
 // which drives the PingOne flow server-side (the browser never talks to PingOne directly).
 // demoUser is injected by the server (MERIDIAN_USER_USERNAME) so a new operator sees the
@@ -6,7 +8,7 @@ export default function SignInForm({ flowStatus, demoUser, onSubmit }) {
   return (
     <section className="hop" data-testid="sign-in-form">
       <header className="hop-head">
-        <h2>Sign in to Meridian Pay</h2>
+        <h2>{`Sign in to ${AIRLINE.name}`}</h2>
       </header>
       <p className="hop-blurb">
         Native PingOne flow ({flowStatus}). Your credentials go to this app's server, which drives the

@@ -1,3 +1,5 @@
+import { AIRLINE } from '../brand/airlineBrand.js'
+
 // The step flow: the demo's hops, in order, with the request template each one prefills.
 // Placeholders like {basic:meridian-concierge} are filled by the server when it sends; the secret never reaches the page.
 export const STEPS = [
@@ -7,7 +9,7 @@ export const STEPS = [
     title: 'Sign in',
     actors: ['Jordan', 'meridian-web'],
     blurb:
-      'Jordan signs in to Meridian Pay. The journey authenticates the person and runs the access check; the access token says aud=meridian-web - only the Meridian web app identity accepts it at the concierge.',
+      `Jordan signs in to ${AIRLINE.name}. The journey authenticates the person and runs the access check; the access token says aud=meridian-web - only the ${AIRLINE.shortName} web app identity accepts it at the concierge.`,
     request: {
       method: 'POST',
       url: '{issuer}/as/token',
@@ -92,7 +94,7 @@ export const STEPS = [
     title: 'Exchange: concierge -> payouts',
     actors: ['concierge', 'authorization server'],
     blurb:
-      "The concierge never hands the person's token onward. It exchanges it (its client secret) for one only Meridian Payouts accepts: RFC 8693 at the authorization server. Scope mp:payouts, aud meridian-payouts-rs, act.sub = meridian-concierge.",
+      `The concierge never hands the person's token onward. It exchanges it (its client secret) for one only ${AIRLINE.shortName} payouts accepts: RFC 8693 at the authorization server. Scope mp:payouts, aud meridian-payouts-rs, act.sub = meridian-concierge.`,
     request: {
       method: 'POST',
       url: '{issuer}/as/token',
@@ -119,7 +121,7 @@ export const STEPS = [
     title: 'Token -> MCP: query_account_payouts',
     actors: ['payouts', 'Privilege door', 'payouts MCP'],
     blurb:
-      "The exchanged token is presented to Meridian Payouts's Privilege door with the call its LLM chose: query_account_payouts (page size 5). The door checks the required claims; the MCP server checks the actor and scope every result.",
+      `The exchanged token is presented to ${AIRLINE.shortName} payouts' Privilege door with the call its LLM chose: query_account_payouts (page size 5). The door checks the required claims; the MCP server checks the actor and scope every result.`,
     request: {
       method: 'POST',
       url: '/api/flow/mcp-call',
