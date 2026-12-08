@@ -43,10 +43,12 @@ jobs:
           fetch-depth: 0
       - name: Fail on forbidden identifiers
         run: |
-          # The pinned shared EvidenceColumn documentation names the standard lab-proxy URL; exclude only that one comment line.
-          if grep -rInE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" --include='*.js' --include='*.mjs' --include='*.jsx' --include='*.json' --include='*.md' . | grep -vF 'web/src/agent-run/EvidenceColumn.jsx:52:// AgentRunLayout (or this column' ; then
-            echo "Forbidden identifier found (cross-repo import or wrong owner)"; exit 1
-          fi
+          # Remove only the documented public lab-proxy names; every other identifier stays a failure.
+          # Only grep's no-match result is successful; filter and read/parse exceptions fail the job.
+          set -o pipefail
+          git grep -InE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" -- '*.js' '*.mjs' '*.jsx' '*.json' '*.md' ':(exclude)scripts/forbidden-filter.mjs' ':(exclude)scripts/forbidden-filter.test.mjs' | node scripts/forbidden-filter.mjs --stdin
+          node scripts/check-recordings.mjs
+          node --test scripts/forbidden-filter.test.mjs
       - name: No AI attribution
         run: bash scripts/check-no-ai-attribution.sh
 
