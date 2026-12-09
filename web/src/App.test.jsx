@@ -275,7 +275,7 @@ describe('App', () => {
   it('applies a Real journal restored before both initial info and the catalog arrive', async () => {
     const step = { id: 'external-agent', n: 2, title: 'External agent arrives', actors: [], blurb: 'External agent', refusals: [], request: { method: 'GET', url: '/local' } }
     let infoReply
-    const received = { source: 'real', runId: 'r1', hops: [{ ...step, status: 'completed' }], trace: [{ id: 'e1', hopId: 'external-agent', status: 'completed', detail: { request: { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }, response: { renewedGeneration: true } } }] }
+    const received = { ...empty, source: 'real', runId: 'r1', hops: [{ ...step, status: 'completed' }], trace: [{ id: 'e1', hopId: 'external-agent', status: 'completed', detail: { request: { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }, response: { renewedGeneration: true } } }] }
     api.info.mockReturnValue(new Promise((resolve) => { infoReply = resolve }))
     api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
     api.consoleData.mockResolvedValue({ status: 200, body: received })
@@ -340,7 +340,7 @@ describe('App', () => {
     window.history.replaceState({}, '', '/?details=1')
     render(<App />)
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
-    expect(await screen.findByTestId('prompt-suggestions')).toBeInTheDocument()
+    expect(await screen.findByTestId('wtt-select')).toBeInTheDocument()
     expect(screen.queryByTestId('console-view')).not.toBeInTheDocument()
   })
 
