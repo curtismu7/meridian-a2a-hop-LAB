@@ -7,7 +7,7 @@ export const STEPS = [
     id: 'sign-in',
     n: 1,
     title: 'Sign in',
-    actors: ['Jordan', 'meridian-web'],
+    actors: ['Jordan Ellis', 'meridian-web'],
     blurb:
       `Jordan signs in to ${AIRLINE.name}. The journey authenticates the person and runs the access check; the access token says aud=meridian-web - only the ${AIRLINE.shortName} web app identity accepts it at the concierge.`,
     request: {
@@ -43,7 +43,7 @@ export const STEPS = [
     id: 'third-party-exchange',
     n: 3,
     title: 'Third-party exchange: external agent -> domain token',
-    actors: ['external agent', 'authorization server'],
+    actors: ['Northbridge Agents', 'Northbridge identity issuer'],
     blurb:
       'The external agent exchanges: subject_token = the platform JWT, actor_token = the platform agent JWT (actor_token_type must be jwt - access_token is refused). Out comes a domain token with act.sub set to the agent identity.',
     request: {
@@ -77,7 +77,7 @@ export const STEPS = [
     id: 'concierge-decides',
     n: 4,
     title: 'Intent -> concierge decides',
-    actors: ['Jordan', 'concierge', 'LLM'],
+    actors: ['Jordan Ellis', `${AIRLINE.shortName} concierge`, 'LLM'],
     blurb:
       'Carries {{cast.person}}\'s intent. The concierge decides which specialist handles it. In mock mode the router is deterministic; the Real-mode toggle hands the same decision to the LLM gateway.',
     request: {
@@ -92,7 +92,7 @@ export const STEPS = [
     id: 'exchange-payouts',
     n: 5,
     title: 'Exchange: concierge -> payouts',
-    actors: ['concierge', 'authorization server'],
+    actors: [`${AIRLINE.shortName} concierge`, 'Northbridge identity issuer'],
     blurb:
       `The concierge never hands the person's token onward. It exchanges it (its client secret) for one only ${AIRLINE.shortName} payouts accepts: RFC 8693 at the authorization server. Scope mp:payouts, aud meridian-payouts-rs, act.sub = meridian-concierge.`,
     request: {
@@ -119,7 +119,7 @@ export const STEPS = [
     id: 'mcp-payouts',
     n: 6,
     title: 'Token -> MCP: query_account_payouts',
-    actors: ['payouts', 'Privilege door', 'payouts MCP'],
+    actors: [`${AIRLINE.shortName} payouts specialist`, 'Privilege door', `${AIRLINE.shortName} payouts MCP`],
     blurb:
       `The exchanged token is presented to ${AIRLINE.shortName} payouts' Privilege door with the call its LLM chose: query_account_payouts (page size 5). The door checks the required claims; the MCP server checks the actor and scope every result.`,
     request: {

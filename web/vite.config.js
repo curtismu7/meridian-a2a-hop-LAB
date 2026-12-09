@@ -17,5 +17,9 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test-setup.js'],
+    // shared/story's .mjs and shared HopDetail's node:test suites run under node --test.
+    // ConsoleViews.test needs the meta-repo's sibling shared/ source tree. Run
+    // it here with vitest.console.config.js; console-kit.pin.test owns the local pin.
+    exclude: ['**/node_modules/**', '**/dist/**', 'src/story/**/*.test.mjs', 'src/vendor/**/*.test.mjs', 'src/agent-run/ConsoleViews.test.jsx'],
   },
 })

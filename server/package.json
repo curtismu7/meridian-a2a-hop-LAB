@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "vitest run"
+    "test": "vitest run --exclude src/vendor/**/*.test.mjs"
   },
   "dependencies": {
     "express": "^4.22.3",

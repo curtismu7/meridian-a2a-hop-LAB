@@ -7,7 +7,11 @@ const browser = await chromium.launch()
 const page = await browser.newPage()
 await page.goto(base)
 await page.waitForLoadState('networkidle')
-const title = await page.textContent('h1')
+await page.getByTestId('console-view').waitFor({ state: 'visible' })
+await page.getByTestId('nav-steps').click()
+// Preparation stays mounted (with its conversation) but is hidden by its host.
+// Select the landmark of the visible walkthrough, not that retained Console's duplicate id.
+const title = await page.textContent('main.page h1')
 if (!/one hop at a time/i.test(title)) {
   console.error(`unexpected h1: ${title}`)
   process.exit(1)

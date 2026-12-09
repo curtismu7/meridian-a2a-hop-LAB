@@ -18,4 +18,11 @@ export const api = {
   run: (step, overrides) => jfetch('/api/flow/run', { method: 'POST', body: JSON.stringify({ step, overrides }) }),
   runObservability: () => jfetch('/api/run-observability'),
   switchMode: (mode) => jfetch('/api/mode', { method: 'POST', body: JSON.stringify({ mode }) }),
+  consoleData: () => jfetch('/api/console-data'),
+  runConsolePreset: (presetId) => jfetch('/api/console-data/run', { method: 'POST', body: JSON.stringify({ presetId }) }),
+  saveRecording: async (useCase) => {
+    const response = await fetch('/api/recordings/capture', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ useCase }) })
+    return { status: response.status, body: response.ok ? await response.text() : await response.json().catch(() => ({})) }
+  },
+  signInSubmit: (credentials) => jfetch('/api/flow/sign-in-submit', { method: 'POST', body: JSON.stringify(credentials) }),
 }

@@ -15,7 +15,17 @@ jobs:
           node-version: 26
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w web
-      - run: npm test
+      # Checkout the pinned canonical commit during CI setup. The test then reads
+      # only its local Git objects, with no network fallback in the test itself.
+      - name: Checkout pinned Console canonical source
+        run: |
+          canonical="$RUNNER_TEMP/AI-DEMO-Standalone"
+          git init "$canonical"
+          git -C "$canonical" remote add origin https://github.com/curtismu7/AI-DEMO-Standalone.git
+          git -C "$canonical" fetch --depth=1 origin 08d513a0633969012b8509629502db2c84d06d7f
+          git -C "$canonical" checkout --detach FETCH_HEAD
+          test "$(git -C "$canonical" rev-parse HEAD)" = 08d513a0633969012b8509629502db2c84d06d7f
+      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test
       - run: STANDALONE_UI_CANONICAL_URL=https://raw.githubusercontent.com/curtismu7/AI-DEMO-Standalone/main/shared/standalone-ui.css bash scripts/check-ui-standard.sh
 
   gitleaks:
@@ -43,10 +53,11 @@ jobs:
           fetch-depth: 0
       - name: Fail on forbidden identifiers
         run: |
-          # Remove only the two documented public lab-proxy names; every other identifier stays a failure.
+          # Remove only the documented public lab-proxy names; every other identifier stays a failure.
           # Only grep's no-match result is successful; filter and read/parse exceptions fail the job.
           set -o pipefail
           git grep -InE "cmuir_pingcorp|local\.ping-devops\.com|AI-DEMO2/" -- '*.js' '*.mjs' '*.jsx' '*.json' '*.md' ':(exclude)scripts/forbidden-filter.mjs' ':(exclude)scripts/forbidden-filter.test.mjs' | node scripts/forbidden-filter.mjs --stdin
+          node server/src/recordings/check-recordings.mjs
           node --test scripts/forbidden-filter.test.mjs
       - name: No AI attribution
         run: bash scripts/check-no-ai-attribution.sh

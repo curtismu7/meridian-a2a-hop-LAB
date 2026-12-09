@@ -36,5 +36,12 @@ describe('PingAir is the only consumer-facing airline brand', () => {
   it('has no retired airline name in current shipped text or step prose', () => {
     expect(findRetiredNames(shippedText)).toEqual([])
     expect(findRetiredNames(STEPS.map(({ title, blurb }) => `${title}\n${blurb}`).join('\n'))).toEqual([])
+    expect(STEPS.find(({ id }) => id === 'sign-in').actors[0]).toBe('Jordan Ellis')
+    expect(STEPS.find(({ id }) => id === 'external-agent').actors).toEqual(['Northbridge Agents', 'external agent'])
+    expect(STEPS.find(({ id }) => id === 'third-party-exchange').actors).toEqual(['Northbridge Agents', 'Northbridge identity issuer'])
+    expect(STEPS.find(({ id }) => id === 'concierge-decides').actors[0]).toBe('Jordan Ellis')
+    expect(STEPS.find(({ id }) => id === 'exchange-payouts').actors).toEqual(['PingAir concierge', 'Northbridge identity issuer'])
+    expect(STEPS.find(({ id }) => id === 'mcp-payouts').actors.slice(0, 2)).toEqual(['PingAir payouts specialist', 'Privilege door'])
+    expect(STEPS.map(({ actors }) => actors.join(' ')).join(' ')).not.toContain('authorization server')
   })
 })

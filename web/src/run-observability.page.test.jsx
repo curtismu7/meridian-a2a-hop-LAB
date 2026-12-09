@@ -122,6 +122,7 @@ describe('re-reading the logs in Real mode', () => {
   it('Real reads once more about 5 seconds after a hop (a collector ships lines late); Mock does not', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     render(<App />)
+    fireEvent.click(await screen.findByTestId('nav-steps'))
     fireEvent.click(await screen.findByRole('button', { name: /2 · Step 2/ }))
     fireEvent.click(await screen.findByTestId('send-external-agent'))
     await waitFor(() => expect(calls).toContain('POST /api/flow/run'))
@@ -139,6 +140,7 @@ describe('re-reading the logs in Real mode', () => {
     obs = { status: 200, body: mockRecord }
     calls = []
     render(<App />)
+    fireEvent.click(await screen.findByTestId('nav-steps'))
     fireEvent.click(await screen.findByRole('button', { name: /2 · Step 2/ }))
     fireEvent.click(await screen.findByTestId('send-external-agent'))
     await waitFor(() => expect(calls).toContain('POST /api/flow/run'))

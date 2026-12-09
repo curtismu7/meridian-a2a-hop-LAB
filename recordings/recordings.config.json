@@ -1,0 +1,7 @@
+{
+  "cast": [],
+  "realHosts": [],
+  "extraClaims": [],
+  "mockRuns": "server/src/recordingSupport.js",
+  "note": "No reviewed Meridian recordings exist. An owner must supply the actual Real hosts and reviewed cast before a recording can be captured or replayed."
+}

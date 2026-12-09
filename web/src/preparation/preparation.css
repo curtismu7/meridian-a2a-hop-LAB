@@ -1,0 +1,56 @@
+.preparation-note { overflow-wrap: anywhere; }
+/* The shared notice styles load before later shared layouts. This scoped,
+   lab-owned card keeps its info tone and body in a stable single-column grid. */
+[data-testid="preparation-view"] > [data-testid="restored-run-note"][data-tone="info"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--s-2) var(--s-4);
+  border: 1px solid var(--status-info);
+  border-radius: var(--r-md);
+  background: var(--info-bg);
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
+[data-testid="preparation-view"] > [data-testid="restored-run-note"] .notice__body { grid-column: 1; margin: 0; color: var(--text-body); }
+/* The shell already provides theme and reset controls; keep the simulation
+   disclosure visible without spending the small-screen workspace on padding. */
+@media (max-width: 600px) {
+  [data-testid="preparation-view"] > [data-testid="restored-run-note"][data-tone="info"] { padding: 4px 8px; font-size: 11px; line-height: 1.2; }
+  /* The shared Console host contract supplies this external header's compact
+     phone treatment, rather than overriding a vendored ShellBar in lab CSS. */
+  .app-root:has(.console-host:not([hidden])) > .banner.simulation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 4px;
+    padding: 4px 8px;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .app-root:has(.console-host:not([hidden])) > .banner.simulation .shell-badge { padding: 2px 6px; }
+}
+[data-testid="preparation-view"] .rec-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+[data-testid="preparation-view"] .evcol__head { min-width: 0; }
+/* Sequence nests the same detail panel as FlowView: apply its existing narrow
+   container rule here too, rather than overlapping two columns in a side rail. */
+[data-testid="preparation-view"] .evcol__panel > .evcol__view:has([data-testid="sequence-view"]) { container: flow-detail / inline-size; }
+/* A long tool name has no natural break. Bound the implicit text track so the
+   narrative cannot paint into the adjacent request/response column. */
+[data-testid="preparation-view"] .sdp__col { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+/* The empty topology's off-canvas nodes are intrinsic ReactFlow drawing state,
+   not page content; its canvas clips them just as the populated canvas does. */
+[data-testid="preparation-view"] .console-diagram__canvas > .topology-view { min-width: 0; overflow: hidden; }
+/* The shared first-viewport height is authoritative; no lab-owned diagram floor. */
+/* Lab-owned state only: the vendored kit owns these buttons and their layout. */
+[data-testid="preparation-view"] .console-prompt[aria-pressed="true"] {
+  border-color: var(--console-link);
+  background: var(--console-primary-soft);
+  color: var(--console-text);
+  box-shadow: inset 3px 0 var(--console-link);
+}
+[data-testid="preparation-view"] .wtt__select { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
+/* Raw Classic evidence stays readable without widening a phone. Only the
+   educational token/delegation data scrolls; Console and Details are redacted. */
+.console-host[hidden] + .page #delegation-chain { overflow-x: auto; }
+.console-host[hidden] + .page .hop { min-width: 0; }

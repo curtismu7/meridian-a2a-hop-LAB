@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.js'
 import { getPresenter, setPresenter } from './presenter.js'
 import { fillCast } from './cast.js'
@@ -6,16 +6,18 @@ import { loadDiagram, DIAGRAM_IDS } from './diagrams/index.js'
 import DiagramView from './DiagramView.jsx'
 import Hop from './Hop.jsx'
 import SignInForm from './SignInForm.jsx'
+import ModeBanner from './ModeBanner.jsx'
 import CapturedTokens from './CapturedTokens.jsx'
-import ShelfLink from "./components/ShelfLink.jsx";
 import VerifyMark from "./components/VerifyMark.jsx";
-import TopMenu, { applyFontSize } from './top-menu/TopMenu.jsx'
+import { applyFontSize } from './top-menu/TopMenu.jsx'
+import ShellBar from './top-menu/ShellBar.jsx'
 import RunObservability from './run-observability/RunObservability.jsx'
 import { AIRLINE } from './brand/airlineBrand.js'
 // Opened from Customer Agent LAB (UC2.5 routes here): strip + header Back only. This lab is one fixed walkthrough with no scenario or
 // vertical to preselect, so nothing else changes.
 import ReturnLink from "./return-link/ReturnLink.jsx";
 import TalkTrackDialog from "./talk-track/TalkTrackDialog.jsx";
+import PreparationView from './preparation/PreparationView.jsx'
 import talkMd from "../../docs/talk-track.md?raw";
 
 import fs from 'node:fs'
@@ -30,12 +32,19 @@ const RUN_STREAMS = [
 ]
 
 const REREAD_MS = 5000
+const EXECUTABLE = new Set(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts'])
+export const LAB_ID = '/meridian-a2a-hop/'
 
 const THEME_KEY = "ma2a.theme";
 function initialTheme() {
-  try { const t = localStorage.getItem(THEME_KEY); if (t === "light" || t === "dark") return t; } catch { /* storage blocked */ }
+  try {
+    const shared = JSON.parse(localStorage.getItem(`${LAB_ID}.theme`) || 'null')
+    if (['light', 'dark', 'auto'].includes(shared)) return shared
+    const t = localStorage.getItem(THEME_KEY); if (t === "light" || t === "dark") return t
+  } catch { /* storage blocked */ }
   return "auto";
 }
+
 
 export default function App() {
   const [info, setInfo] = useState(null)
@@ -50,11 +59,18 @@ export default function App() {
     setTheme(next)
   }
   const [steps, setSteps] = useState([])
+  const stepsRef = useRef([])
+  const consoleEvidenceRef = useRef(null)
+  const evidenceGenerationRef = useRef(0)
+  const modeRef = useRef(info?.mode || 'mock')
+  modeRef.current = info?.mode || 'mock'
+  stepsRef.current = steps
   const [tokens, setTokens] = useState([])
   const [state, setState] = useState({}) // stepId -> { request, response, refused, result }
   const [current, setCurrent] = useState('sign-in')
   const [presenter, setPresenterState] = useState(false)
   const [talkOpen, setTalkOpen] = useState(false);
+  const [view, setView] = useState(() => window.location.hash === '#step-through' ? 'walkthrough' : 'preparation')
   const talkSteps = (() => {
     const steps = []; let n = 0;
     for (const line of talkMd.split("\n")) {
@@ -64,6 +80,7 @@ export default function App() {
     return steps.length ? steps : [{ id: "s1", title: "Talk track", say: talkMd.slice(0, 600) }];
   })();
   const [error, setError] = useState(null)
+  const [resetError, setResetError] = useState(null)
   const [piFlow, setPiFlow] = useState(null) // real-mode native flow state for the credential form
   const [obs, setObs] = useState(null) // the run observability record for the current mode (null = no run yet)
   const [hopTick, setHopTick] = useState(0) // bumped after every hop and every sign-in submit (a failed one records a refused row too)
@@ -73,8 +90,24 @@ export default function App() {
   const demoUser = info?.demoUser || ''
 
   useEffect(() => {
-    api.info().then(({ body }) => setInfo(body)).catch(() => {})
-    api.steps().then(({ body }) => setSteps(body.steps ?? [])).catch(() => {})
+    const generation = evidenceGenerationRef.current
+    api.info().then(({ body }) => {
+      if (generation !== evidenceGenerationRef.current) return
+      // Console restoration can beat both this reply and the catalog. Keep the
+      // latest mode while applying any journal that is already available.
+      modeRef.current = body.mode || 'mock'
+      setInfo(body)
+      if (consoleEvidenceRef.current) refreshClassic(consoleEvidenceRef.current)
+    }).catch(() => {})
+    api.steps().then(({ body }) => {
+      const catalog = body.steps ?? []
+      setSteps(catalog)
+      if (generation !== evidenceGenerationRef.current) return
+      // Do not repaint a mode's old journal after a switch/reset while this
+      // initial catalog request was in flight. info may still be resolving, so
+      // modeRef and the server-owned journal are the source of truth here.
+      if (consoleEvidenceRef.current) refreshClassic(consoleEvidenceRef.current, catalog)
+    }).catch(() => {})
     refreshCaptured()
     const on = getPresenter()
     setPresenter(on)
@@ -106,7 +139,10 @@ export default function App() {
   }, [hopTick, info?.mode])
 
   function refreshCaptured() {
-    api.captured().then(({ body }) => setTokens(body.tokens ?? [])).catch(() => {})
+    const generation = evidenceGenerationRef.current
+    api.captured().then(({ body }) => {
+      if (generation === evidenceGenerationRef.current) setTokens(body.tokens ?? [])
+    }).catch(() => {})
   }
 
   function togglePresenter() {
@@ -117,12 +153,22 @@ export default function App() {
 
   async function switchMode(mode) {
     const res = await api.switchMode(mode)
-    if (res.status === 200) setInfo(await (await fetch('/api/info')).json())
-    else setError(res.body.error || 'Mode switch refused')
+    if (res.status === 200) {
+      evidenceGenerationRef.current += 1
+      modeRef.current = mode
+      consoleEvidenceRef.current = null
+      setInfo(await (await fetch('/api/info')).json())
+      setState({})
+      setCurrent('sign-in')
+      setPiFlow(null)
+      refreshCaptured()
+    } else setError(res.body.error || 'Mode switch refused')
   }
 
   async function send(step, refusalId) {
+    const generation = evidenceGenerationRef.current
     setError(null)
+    setResetError(null)
     const overrides = {}
     if (step.id === 'concierge-decides') overrides.intent = 'Show my recent payouts'
     if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge'].includes(refusalId)) {
@@ -134,6 +180,9 @@ export default function App() {
       overrides.body = { ...step.request.body, door: 'meridian-payments' }
     }
     const res = await api.run(step.id, overrides)
+    // A Classic response belongs to the journal generation that requested it.
+    // Reset or mode change invalidates it in every mounted view, never reviving evidence.
+    if (generation !== evidenceGenerationRef.current) return
     if (res.status !== 200) {
       setError(res.body?.error || 'Request failed')
       return
@@ -143,7 +192,8 @@ export default function App() {
       setState((s) => ({ ...s, [step.id]: { ...res.body, request: res.body.request ?? step.request } }))
       return // the credential form completes this hop
     }
-    setState((s) => ({ ...s, [step.id]: { ...res.body, request: res.body.request ?? step.request } }))
+    const fullTrace = Array.isArray(res.body.gatewayTrace) && res.body.gatewayTrace.every((exchange) => typeof exchange?.trace?.request?.url === 'string')
+    setState((s) => ({ ...s, [step.id]: { ...res.body, ...(Array.isArray(res.body.gatewayTrace) && !fullTrace ? { gatewayTrace: null } : {}), request: res.body.request ?? step.request } }))
     setHopTick((n) => n + 1)
     refreshCaptured()
     // Stay on a refused hop so the refusal is read; advance only when the hop went through.
@@ -153,14 +203,24 @@ export default function App() {
   }
 
   async function startOver() {
-    await api.reset()
+    setError(null)
+    setResetError(null)
+    const generation = ++evidenceGenerationRef.current
+    const reset = await api.reset()
+    if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
+    if (generation !== evidenceGenerationRef.current) return
+    consoleEvidenceRef.current = null
     setState({})
     setTokens([])
     setCurrent('sign-in')
+    setPiFlow(null)
     setError(null)
   }
 
   const mode = info?.mode || 'mock'
+  // Every visible Reset goes through Preparation's generation guard before touching
+  // the engine, including the header control while the walkthrough is selected.
+  const preparationReset = useRef(null)
   // Map the demo's hop to the diagram's walkthrough step (null until the flow starts).
   const HOP_TO_DIAGRAM_STEP = {
     'sign-in': 0,
@@ -173,47 +233,125 @@ export default function App() {
   }
   const diagramStepIndex = state[current] != null ? (HOP_TO_DIAGRAM_STEP[current] ?? null) : null
 
+  // Console Step and the editable seven-hop forms are two views of the same
+  // server journal. This projection adds no evidence: only received replies.
+  function refreshClassic(body, catalog = stepsRef.current) {
+    if (!body || body.source !== modeRef.current) return
+    // Console can restore before the catalog request resolves. Keep the actual
+    // journal, then apply it once the editable seven-hop steps are available.
+    consoleEvidenceRef.current = body
+    const currentSteps = catalog
+    if (!currentSteps.length) return
+    const latest = new Map((body.hops || []).map((hop) => [hop.id, hop]))
+    const newest = body.trace?.at(-1)
+    if (newest?.hopId === 'sign-in' && newest.status === 'completed') setPiFlow(null)
+    if (newest?.hopId === 'sign-in' && newest.status === 'awaiting-input') {
+      // The fixed catalog names the first pi.flow input; the Console projection
+      // deliberately carries no flow id, links or credentials.
+      setPiFlow((current) => current || { status: 'USERNAME_PASSWORD_REQUIRED' })
+    }
+    setState((previous) => {
+      const next = { ...previous }
+      for (const id of EXECUTABLE) delete next[id]
+      for (const step of currentSteps) {
+        const executed = (body.trace || []).findLast((entry) => entry.hopId === step.id)
+        if (!executed) continue
+        const detail = executed.detail || {}
+        const restored = {
+          received: true, step: step.id, status: detail.response?.status ?? detail.status, journalId: executed.id,
+          ok: executed.status === 'completed',
+          response: step.id === 'concierge-decides' && detail.decision ? { ...detail.decision } : detail.response || {},
+          ...(detail.request ? { request: { ...step.request, ...(typeof detail.request.method === 'string' ? { method: detail.request.method } : {}), body: Object.fromEntries(Object.entries(detail.request).filter(([key]) => key !== 'method')) } } : {}),
+          ...(detail.decision ? { decision: detail.decision } : {}),
+          ...(detail.result ? { result: detail.result } : {}),
+          ...(detail.variant ? {
+            variant: detail.variant, variantOutcome: detail.variantOutcome,
+            ...(detail.variantClaims ? { variantClaims: detail.variantClaims } : {}),
+            ...(typeof detail.actClaimPresent === 'boolean' ? { actClaimPresent: detail.actClaimPresent } : {}),
+            ...(['lab', 'gateway'].includes(detail.variantChecker) ? { variantChecker: detail.variantChecker } : {}),
+            ...(['claim', 'policy'].includes(detail.variantCheck) ? { variantCheck: detail.variantCheck } : {}),
+            ...(typeof detail.note === 'string' ? { outcome: detail.note } : {}),
+          } : {}),
+          ...(detail.refused ? { refused: detail.refused } : {}),
+          // Console evidence intentionally minimizes request/response bodies. The
+          // vendored panel expects full envelopes, so do not render partial records
+          // as exact gateway transcripts. Details still shows the safe decisions.
+          ...(Array.isArray(detail.gatewayTrace) && detail.gatewayTrace.every((exchange) => typeof exchange?.trace?.request?.url === 'string') ? { gatewayTrace: detail.gatewayTrace } : {}),
+          ...(typeof detail.note === 'string' ? { traceNote: detail.note } : {}),
+        }
+        // A redacted projection can add status to the same Classic execution, but
+        // must not delete its fuller evidence. A different journal ID replaces it.
+        if (detail.experiment) {
+          const experiment = detail.experiment
+          const outcome = experiment.exchangeAccepted ? 'accepted' : executed.status === 'refused' ? 'refused' : 'unknown'
+          Object.assign(restored, {
+            variant: experiment.id,
+            variantOutcome: outcome,
+            variantClaims: experiment.claims,
+            actClaimPresent: experiment.actClaimPresent ?? undefined,
+            outcome: executed.reason || 'The returned experiment evidence is shown in the redacted journal.',
+          })
+        }
+        const retained = previous[step.id]
+        const sameExecution = typeof executed.id === 'string' && retained?.journalId === executed.id
+        next[step.id] = sameExecution
+          ? { ...restored, ...retained, received: true, journalId: executed.id }
+          : restored
+      }
+      return next
+    })
+    setCurrent((previous) => {
+      if (previous === 'sign-in' && !currentSteps.some((step) => step.id === previous)) return newest?.hopId || currentSteps[0].id
+      const attempted = currentSteps.find((step) => step.id === newest?.hopId)
+      if (attempted && newest.status !== 'completed') return attempted.id
+      if (currentSteps.some((step) => step.id === previous && latest.get(step.id) && latest.get(step.id).status !== 'completed')) return previous
+      return currentSteps.find((step) => EXECUTABLE.has(step.id) && latest.get(step.id)?.status === 'not-run')?.id || previous
+    })
+  }
+
+  // The shared Console owns the same controlled header in Console and Details.
+  const menu = useMemo(() => ({
+    mode: { value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null },
+    theme: { value: theme, onChange: pickTheme },
+    talkTrack: { active: talkOpen, onToggle: () => setTalkOpen((v) => !v) },
+    fontSize: { value: fontStep, onChange: setFontStep },
+    present: { active: presenter, onToggle: togglePresenter },
+    help: { href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' },
+    version: LAB_VERSION,
+    // shellBar.onReset is the one Start over entry point in the Console spec.
+    // Preparation does not also subscribe its agent to lab:top-menu-reset.
+    onReset: () => preparationReset.current ? preparationReset.current() : startOver(),
+    shelf: true,
+    extra: { node: <><VerifyMark id="meridian-a2a-hop" /><ReturnLink app="meridian-a2a-hop" variant="header" /></>, sheet: <ReturnLink app="meridian-a2a-hop" variant="header" /> },
+  }), [mode, info, theme, talkOpen, fontStep, presenter])
+  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
+  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
+  const barProps = {
+    ...menu,
+    brand: { mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, href: '#', logo: { src: './branding/ping-identity.svg', alt: `${AIRLINE.name} · A2A, one hop at a time; Ping Identity`, width: 138, height: 24 } },
+    nav: { items: [{ id: 'agent', label: 'Console' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
+      setView(id === 'steps' ? 'walkthrough' : 'preparation')
+      if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
+    } },
+  }
+  const consoleMenu = { ...menu, extra: { node: <>{menu.extra.node}{consoleHeader.extra?.node}</>, sheet: <>{menu.extra.sheet}{consoleHeader.extra?.sheet}</> } }
+  const header = <ShellBar {...barProps} />
+
   return (
-    <div className="shell">
-      <header className="shell-bar">
-        <span className="shell-brand">
-          <span className="shell-logo" aria-hidden="true">wpt</span>
-          <h1>{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
-          <span className={mode === 'real' ? 'shell-badge shell-badge--real' : 'shell-badge'} data-testid="mode-badge">
-            {mode === 'real' ? 'Real' : 'Mock'}
-          </span>
-        </span>
-        <nav className="shell-nav" aria-label="Pages">
-          <a href="#main" aria-current="page">Hop walkthrough</a>
-        </nav>
-        <span className="shell-who" data-testid="who">
-          {tokens.length > 0 ? `${fillCast('Jordan Ellis')} · signed in` : 'not signed in'}
-        </span>
-        <TopMenu
-          mode={{ value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null }}
-          theme={{ value: theme, onChange: pickTheme }}
-          talkTrack={{ active: talkOpen, onToggle: () => setTalkOpen((v) => !v) }}
-          fontSize={{ value: fontStep, onChange: setFontStep }}
-          present={{ active: presenter, onToggle: togglePresenter }}
-          help={{ href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' }}
-          version={LAB_VERSION}
-          onReset={startOver}
-        >
-          <ShelfLink />
-          <VerifyMark id="meridian-a2a-hop" />
-          <ReturnLink app="meridian-a2a-hop" variant="header" />
-        </TopMenu>
-      </header>
-
-      <main className="page" id="main" tabIndex={-1}>
-      <section className="banner simulation">{fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
+    <div className="app-root">
+      {view === 'walkthrough' && header}
+      <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
+      {(error || resetError) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
+      {view === 'preparation' && <ModeBanner source={mode} banner={info?.banner ? fillCast(info.banner) : undefined} />}
       <ReturnLink app="meridian-a2a-hop" />
-      {error && (
-        <div className="banner error" role="alert">
-          {error}
-        </div>
-      )}
+      <div className={`console-host console-host--${consoleHeader.view}`} hidden={view !== 'preparation'}>
+      <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />
 
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={(message) => setResetError(view === 'walkthrough' ? message : null)}
+        shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
+      </div>
+      <main hidden={view !== 'walkthrough'} className="page" id="walkthrough-main" tabIndex={-1}>
+      <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
       <p className="lede">
         Every hop is a token exchange and a call through a Privilege door. Each form is prefilled from the
         step before it; change any value before you send.
@@ -228,21 +366,26 @@ export default function App() {
               {state[s.id] ? '✓' : s.n} · {fillCast(s.title)}
             </button>
           ))}
-          <CapturedTokens tokens={tokens} />
         </nav>
 
         <div className="main-pane">
           {current === 'sign-in' && piFlow && !state['sign-in']?.response?.access_token && (
             <SignInForm
+              source={mode}
+              banner={info?.banner ? fillCast(info.banner) : undefined}
+              simulation
               flowStatus={piFlow.status}
               demoUser={demoUser}
               onSubmit={async ({ username, password }) => {
+                const generation = evidenceGenerationRef.current
                 const res = await fetch('/api/flow/sign-in-submit', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ username, password }),
                 })
                 const body = await res.json()
+                // Reset/Start over invalidates this Classic request, even before its JSON settles.
+                if (generation !== evidenceGenerationRef.current) return
                 setHopTick((n) => n + 1) // a failed sign-in records a refused person row: re-read the record either way
                 if (body.ok && body.response?.access_token) {
                   setPiFlow(null)
@@ -262,6 +405,7 @@ export default function App() {
             ))}
           {current === 'delegation-chain' && <DelegationChain tokens={tokens} />}
         </div>
+        <CapturedTokens tokens={tokens} />
       </div>
       <div className="run-obs-slot">
         {mode === 'real' && (
@@ -274,9 +418,8 @@ export default function App() {
         )}
         <RunObservability record={obs} source={mode} streams={RUN_STREAMS} />
       </div>
-        <TalkTrackDialog isOpen={talkOpen} onClose={() => setTalkOpen(false)} talk={talkSteps} />
-
       </main>
+      <TalkTrackDialog isOpen={talkOpen} onClose={() => setTalkOpen(false)} talk={talkSteps} />
     </div>
   )
 }

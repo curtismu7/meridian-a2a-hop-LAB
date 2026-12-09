@@ -20,7 +20,7 @@ function mockDoorHeading(state) {
 
 export default function Hop({ step, state, onSend }) {
   const [tab, setTab] = useState('result')
-  const noActorAccepted = ['no-actor-token', 'skip-concierge'].includes(state?.variant) && state.variantOutcome === 'accepted'
+  const noActorAccepted = ['no-actor-token', 'skip-concierge'].includes(state?.variant) && ['accepted', 'allowed'].includes(state.variantOutcome)
   const noActorClaims = noActorAccepted && state.variantClaims ? state.variantClaims : noActorAccepted ? 'The accepted reply did not contain decodable claims.' : undefined
   const simulatedIssuer = state?.variant && ['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge'].includes(state.variant) && /(?:mock (?:PingOne )?simulation|mock issuer)/i.test(state.outcome || '')
   const variantHeading = (s) => simulatedIssuer

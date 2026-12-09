@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ReactFlow, Background, Controls, Handle, Position, MarkerType } from '@xyflow/react'
+import { ReactFlow, Background, Controls, Handle, Position, MarkerType, getNodesBounds, getViewportForBounds } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './DiagramView.css'
 import { ArrowNoLabel, EdgeLabels, FitOpen, Passport, PassportActions } from './diagram-kit/DiagramKit.jsx'
@@ -103,28 +103,88 @@ export function toLabelItems(diagram, edges, active) {
 // Labels sit where the arrow meets the box: mid height on out/in, 70% down on the back pair (the kit's inOutPoint).
 export const labelPointFor = (box, handle) => inOutPoint(box, String(handle))
 
+function FitMeasuredNodes({ canvasRef, fitView, fitDimensions, onSize }) {
+  useEffect(() => {
+    // Hidden ancestors may never report their reveal, but ReactFlow's renderer does.
+    const renderer = canvasRef.current?.querySelector('.react-flow__renderer')
+    if (!renderer || typeof ResizeObserver !== 'function') return undefined
+    let width = 0, height = 0, frame = 0
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry.contentRect.width, nextHeight = entry.contentRect.height
+      if (!nextWidth || !nextHeight || (nextWidth === width && nextHeight === height)) return
+      width = nextWidth; height = nextHeight
+      fitDimensions.current = { width: nextWidth, height: nextHeight }
+      onSize?.(nextWidth <= 600)
+      // ReactFlow finishes updating its public node measurements in this frame.
+      // Reading them synchronously after display can retain hidden-node heights.
+      if (frame) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => fitView(true))
+    })
+    observer.observe(renderer)
+    return () => { cancelAnimationFrame(frame); observer.disconnect() }
+  }, [fitView, onSize, canvasRef])
+  return null
+}
+
 export default function DiagramView({ id, stepIndex = null, heading = 'h3' }) {
   const diagram = useMemo(() => loadDiagram(id), [id])
   const { positions, move, reset } = usePositions(diagram)
+  const narrowDefaults = useMemo(() => Object.fromEntries(diagram.nodes.map((node, index) => [node.id, index < 2 ? { x: 0, y: index * 220 } : { x: 155, y: (index - 2) * 170 }])), [diagram])
+  const [narrowPositions, setNarrowPositions] = useState(narrowDefaults)
+  const moveNarrow = useCallback((nodeId, position) => setNarrowPositions((previous) => ({ ...previous, [nodeId]: position })), [])
+  const resetNarrow = useCallback(() => setNarrowPositions(narrowDefaults), [narrowDefaults])
   const [s, dispatch] = useStepper(diagram.steps?.length ?? 0)
+  const [narrow, setNarrow] = useState(false)
   useEffect(() => {
     dispatch({ type: 'total', total: diagram.steps?.length ?? 0 })
   }, [diagram, dispatch])
   // The demo's hop drives the walkthrough when the app says so (stepIndex prop wins over Simulate).
+  // Explicit Reset puts both layouts back without treating a resize as a reset.
   useEffect(() => {
     if (stepIndex != null) dispatch({ type: 'goto', step: Math.min(stepIndex, diagram.steps.length - 1) })
   }, [stepIndex, dispatch, diagram.steps.length])
 
   const flowRef = useRef(null)
+  const canvasRef = useRef(null)
+  const fitDimensions = useRef(null)
+  const fitView = useCallback((measure = false) => {
+    const instance = flowRef.current
+    const { width, height } = fitDimensions.current ?? {}
+    if (!width || !height || !instance) return
+    const nodes = instance.getNodes()
+    if (!nodes.length) return
+    // A reveal can expose public node positions before measured dimensions.
+    // offsetWidth/Height is ReactFlow's committed, untransformed DOM measure.
+    const measured = nodes.map((node) => {
+      const element = canvasRef.current?.querySelector(`[data-id="${node.id}"]`)
+      const width = element?.offsetWidth, height = element?.offsetHeight
+      return width && height ? { ...node, measured: { width, height } } : node
+    })
+    if (measure && measured.some((node) => !node.measured?.width || !node.measured?.height)) return
+    const bounds = getNodesBounds(measured)
+    const viewport = getViewportForBounds(bounds, width - 48, height - 48, 0.2, 1, 0)
+    const verticalFit = bounds.height * viewport.zoom / (height - 48) > bounds.width * viewport.zoom / (width - 48)
+    // Align the dimension that determines the fit to its 24px inset;
+    // leave the other dimension centered. No special-case for the narrow graph.
+    void instance.setViewport({ ...viewport, x: verticalFit ? viewport.x : 24 - bounds.x * viewport.zoom, y: verticalFit ? 24 - bounds.y * viewport.zoom : viewport.y })
+  }, [])
+  // The observer schedules fitting after the newly selected layout has rendered;
+  // fitting here as well would run once before that transaction and move a dragged box.
   const doReset = useCallback(() => {
     setOpen(null)
     reset()
+    resetNarrow()
     dispatch({ type: 'stop' })
-    flowRef.current?.fitView?.()
-  }, [reset, dispatch])
+    // Measure after the reset node positions have been rendered.
+    requestAnimationFrame(fitView)
+  }, [reset, resetNarrow, dispatch, fitView])
   const step = s.step >= 0 ? diagram.steps[s.step] : null
   const active = useMemo(() => new Set(step?.edges ?? []), [step])
-  const { nodes, edges } = useMemo(() => toFlow(diagram, positions, active, s.step >= 0), [diagram, positions, active, s.step])
+  const { nodes, edges } = useMemo(() => {
+    // Preserve every original node/edge and the person's arrangement in the
+    // active layout. Narrow defaults avoid an illegible desktop-wide phone flow.
+    return toFlow(diagram, narrow ? narrowPositions : positions, active, s.step >= 0)
+  }, [diagram, positions, narrowPositions, narrow, active, s.step])
   // Click a box and it expands in place with its details (the shared diagram kit's Passport, §8c).
   const [open, setOpen] = useState(null)
   const graph = useMemo(() => ({
@@ -140,9 +200,11 @@ export default function DiagramView({ id, stepIndex = null, heading = 'h3' }) {
   const items = useMemo(() => toLabelItems(diagram, edges, active), [diagram, edges, active])
   const onNodesChange = useCallback(
     (changes) => {
-      for (const change of changes) if (change.type === 'position' && change.position) move(change.id, change.position)
+      for (const change of changes) if (change.type === 'position' && change.position) (narrow ? moveNarrow : move)(change.id, change.position)
+      // On release, the rendered positions include the person's new arrangement.
+      if (changes.some((change) => change.type === 'position' && change.dragging === false)) requestAnimationFrame(fitView)
     },
-    [move],
+    [move, moveNarrow, narrow, fitView],
   )
   const H = heading
 
@@ -183,7 +245,7 @@ export default function DiagramView({ id, stepIndex = null, heading = 'h3' }) {
           </select>
         </label>
       </div>
-      <div className="diagram__canvas" data-testid="diagram-canvas">
+      <div className="diagram__canvas" data-testid="diagram-canvas" ref={canvasRef}>
         <PassportActions.Provider value={{ open: setOpen, close: () => setOpen(null), link: (nid) => { const u = new URL(window.location.href); u.searchParams.set('box', nid); return u.toString() } }}>
           <ReactFlow
             nodes={withPassport}
@@ -199,12 +261,14 @@ export default function DiagramView({ id, stepIndex = null, heading = 'h3' }) {
               flowRef.current = instance
             }}
             fitView
+            fitViewOptions={{ maxZoom: 1 }}
             proOptions={{ hideAttribution: true }}
             minZoom={0.2}
           >
             <Background />
             <Controls showInteractive={false} />
             <EdgeLabels items={items} pointFor={labelPointFor} fallback={{ w: 240, h: 110 }} />
+            <FitMeasuredNodes canvasRef={canvasRef} fitView={fitView} fitDimensions={fitDimensions} onSize={setNarrow} />
             <FitOpen open={open} closePadding={0.08} />
           </ReactFlow>
         </PassportActions.Provider>

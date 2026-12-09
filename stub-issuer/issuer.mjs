@@ -26,8 +26,12 @@ export function createIssuer({ now = () => Math.floor(Date.now() / 1000) } = {})
     return signJwt({ sub, agent_id, aud }, external, iss)
   }
 
-  // PingOne accepts a missing actor and issues no act claim; the wrong supplied actor type is still refused.
-  function validateThirdPartyExchange({ actor_token_type }) {
+  // PingOne accepts an omitted actor and issues no act claim. When an actor is
+  // supplied its required JWT type cannot be omitted or replaced.
+  function validateThirdPartyExchange({ actor_token, actor_token_type }) {
+    if (actor_token !== undefined && actor_token_type === undefined) {
+      return { status: 400, error: 'invalid_request', error_description: 'actor_token_type must be urn:ietf:params:oauth:token-type:jwt.' }
+    }
     if (actor_token_type === 'urn:ietf:params:oauth:token-type:access_token') {
       return {
         status: 400,
