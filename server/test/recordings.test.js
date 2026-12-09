@@ -19,11 +19,25 @@ describe('configured deterministic Mock twins', () => {
     expect(runs.every((run) => run.outcome === 'RESULT')).toBe(true)
   })
 
-  it('applies the fixed third-party and door refusal overrides', async () => {
+  it('applies fixed refusals and distinguishes an accepted no-actor experiment from a door decision', async () => {
     for (const useCase of ['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door']) {
       const run = await mockRun(useCase)
-      expect(run.outcome, useCase).toBe('DENY')
-      expect(run.hops.some((hop) => hop.verdict === 'deny'), useCase).toBe(true)
+      const experiment = useCase === 'no-actor-token'
+      expect(run.outcome, useCase).toBe(experiment ? 'RESULT' : 'DENY')
+      expect(run.hops.some((hop) => hop.verdict === 'deny'), useCase).toBe(!experiment)
+      if (experiment) {
+        const exchange = run.hops.find((hop) => hop.kind === 'actor-token')
+        expect(exchange.verdict).toBe('error')
+        // The pinned shared catalog owns the terminal error fact; the response
+        // retains the measured outcome rather than inventing a door decision.
+        expect(exchange.fact).toBe('failed')
+        expect(exchange.response.body.outcome).toBe('unclear')
+        expect(exchange.response.status).toBe(200)
+        expect(exchange.response.body.experiment).toMatchObject({ id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan' } })
+        expect(exchange.decision).toBeUndefined()
+        expect(exchange.note).toMatch(/no agent identity|act claim.*absent|Nothing was sent to a door/i)
+        expect(JSON.stringify(run)).not.toContain(run.rawToken)
+      }
     }
   })
 })
@@ -68,8 +82,12 @@ describe('reviewed recording boundary', () => {
   it('keeps capture closed while the pinned catalog prose fails the published Mock-text gate', async () => {
     const runs = await Promise.all(CONSOLE_PRESETS.map((preset) => mockRun(preset.id)))
     const rows = checkMockText(runs, { cast: [], realHosts: ['test.invalid'], extraClaims: [] })
+    // Keep capture closed; do not alter the vendored catalog to hide failures.
     expect(rows).toHaveLength(20)
-    expect(rows.every((row) => /^recording\.hops\[(?:3|5)\]\.spec\.\[key\]$/.test(row.where))).toBe(true)
+    // unknown-iss and skip-concierge prepend extra hops. Their two otherwise
+    // pinned catalog warnings move by the measured zero-based array positions.
+    const warningHops = { 'unknown-iss': [4, 6], 'skip-concierge': [3, 6] }
+    expect(rows.every((row) => (warningHops[row.run] ?? [3, 5]).some((n) => row.where === `recording.hops[${n}].spec.[key]`))).toBe(true)
     expect(rows.every((row) => /credential/.test(row.rule))).toBe(true)
   })
 

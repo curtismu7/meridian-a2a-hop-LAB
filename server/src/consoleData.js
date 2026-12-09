@@ -78,6 +78,7 @@ export function consoleTokens(captured, source) {
 const LOCAL_PRECHECK = 'This lab\'s own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here.'
 const LOCAL_GUARD = 'The lab stopped this call before contacting a door: its required token is missing or belongs to an earlier run.'
 const LOCAL_BACKENDS = 'No door URL is set, so the lab answered from its local backends and nothing was sent to the gateway.'
+const EXPERIMENT_UNKNOWN = 'The hop was not executed: this Mock experiment and its retained token belong only to the default workspace.'
 const REASONS = {
   missing_act_sub: 'This lab\'s claim check refuses a person token here: the selected door requires act.sub.',
   tool_not_allowed: 'This lab\'s claim check refuses the requested tool: it is not in the selected specialist policy.',
@@ -106,7 +107,8 @@ function isLocalGuard(result) {
 function refusalReason(result) {
   const code = result?.refused?.error ?? result?.response?.error ?? result?.error
   if (code === 'invalid_request' && typeof result?.response?.error_description === 'string') {
-    if (result.response.error_description.includes('access_token is refused')) return REASONS.invalid_actor_token_type
+    if (result.step === 'third-party-exchange' && (result.variant === 'actor-token-type-access' || /must be .*jwt|access_token is refused/i.test(result.response.error_description))) return REASONS.invalid_actor_token_type
+    if (result.step === 'third-party-exchange' && result.variant === 'unknown-iss') return 'The authorization server refused this exchange: its issuer is not registered as a trusted issuer.'
     if (result.response.error_description.includes('actor_token is required')) return 'The actor_token is required for a third-party exchange.'
   }
   if (typeof code === 'string' && REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]) return REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]
@@ -118,8 +120,12 @@ function refusalReason(result) {
   return `The step returned HTTP ${Number.isInteger(result?.status) ? result.status : 'error'}.`
 }
 
+const acceptedExperiment = (result) => ['no-actor-token', 'skip-concierge'].includes(result?.variant)
+  && result.step === (result.variant === 'no-actor-token' ? 'third-party-exchange' : 'exchange-payouts')
+  && result.variantOutcome === 'accepted' && Number.isInteger(result.status) && result.status >= 200 && result.status < 300
 export function consoleOutcome(result) {
   if (result?.piFlow || result?.needsMore) return 'awaiting-input'
+  if (acceptedExperiment(result)) return 'unclear'
   // Mode changes deliberately null the credential while retaining this reply.
   // Without its token, the old sign-in is not a valid current generation.
   if (result?.step === 'sign-in' && result.ok === true && result.status === 200 && !result.response?.access_token) return 'unclear'
@@ -129,6 +135,9 @@ export function consoleOutcome(result) {
     return { allowed: 'completed', refused: 'refused', info: 'unclear' }[doorReplyOutcome(exchange.status, result.response)]
   }
   if (upstreamFailure(result.status)) return 'unclear'
+  if (result?.variant && (result.variantOutcome === 'unknown' || result.response?.error === 'experiment_workspace_unsupported' || result.response?.error === 'superseded_experiment')) return 'unclear'
+  if (result?.response?.error === 'experiment_workspace_unsupported' || result?.response?.error === 'superseded_experiment') return 'unclear'
+  if (result?.step === 'third-party-exchange' && result?.variant === 'unknown-iss') return 'refused'
   if (result?.step === 'mcp-payouts' && result?.response?.error === 'door_unreachable') return 'unclear'
   if (result?.refused || result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return 'refused'
   return 'completed'
@@ -136,6 +145,15 @@ export function consoleOutcome(result) {
 
 export function consoleReason(result) {
   const outcome = consoleOutcome(result)
+  if (acceptedExperiment(result)) {
+    const actorName = result.variant === 'no-actor-token' ? 'Accepted actor-less exchange' : 'Skipped concierge delegation'
+    if (result.actClaimPresent === false) return `${actorName}: ${result.step === 'third-party-exchange' ? 'The exchange was accepted as expected and the returned token has no act claim. No agent identity is recorded in this token; a consumer that needs one must require act.sub. Nothing was sent to a door. The normal captured chain is unchanged.' : 'The exchange was accepted and issued an actor-less token as expected. The one-shot normal Send of Step 6 uses it for the next door check; the ordinary chain is unchanged.'}`
+    if (result.actClaimPresent === true) return `${actorName}: the exchange was accepted, but the returned token unexpectedly contains act. Inspect its claims; nothing was sent to a door, and no permit or refusal was established.`
+    return `${actorName}: the exchange was accepted, but its returned claims could not be decoded. Act absence is not established; nothing was sent to a door.`
+  }
+  if (result?.response?.error === 'experiment_workspace_unsupported') return EXPERIMENT_UNKNOWN
+  if (result?.response?.error === 'superseded_experiment') return 'Another exchange or Start over replaced this experiment; this result is not current run evidence. No permit or refusal was established.'
+  if (result?.variantOutcome === 'unknown') return 'This experiment could not be tested from the current run state. No upstream permit or refusal was reported.'
   if (outcome === 'refused') {
     if (isLocalGuard(result)) return LOCAL_GUARD
     const exchange = result?.step === 'mcp-payouts' && result.gatewayTrace?.[0]
@@ -193,6 +211,15 @@ export function consoleDetail(result) {
     rows: Array.isArray(result.result.payouts) ? result.result.payouts.length : 0,
   }
   if (Array.isArray(result?.gatewayTrace)) detail.gatewayTrace = result.gatewayTrace.slice(0, 10).map(safeTrace)
+  if (['no-actor-token', 'skip-concierge'].includes(result?.variant) && ['third-party-exchange', 'exchange-payouts'].includes(result.step)) {
+    // Only this experiment's decoded, allow-listed claims; never its raw token.
+    detail.experiment = {
+      id: result.variant,
+      exchangeAccepted: result.variantOutcome === 'accepted',
+      actClaimPresent: typeof result.actClaimPresent === 'boolean' ? result.actClaimPresent : null,
+      claims: consoleTokens([{ label: result.step === 'exchange-payouts' ? 'Exchange: concierge -> payouts' : 'Third-party exchange: experiment', decoded: result.variantClaims }], 'mock')[0].claims,
+    }
+  }
   if (result?.step === 'mcp-payouts') {
     const exchange = Array.isArray(result.gatewayTrace) ? result.gatewayTrace[0] : null
     detail.gatewayContacted = Boolean(exchange && typeof exchange.status === 'number' && exchange.trace?.response !== null)
@@ -234,8 +261,13 @@ function consoleRequest(stepId, source, result, overrides = {}) {
   if (stepId === 'external-agent') return { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }
   if (stepId === 'third-party-exchange') {
     const request = exchangeShape(false, source)
-    if (overrides.request?.body) {
-      const body = overrides.request.body
+    const body = overrides.refusal === 'no-actor-token' ? {} : overrides.request?.body ?? result.request?.body
+    if (overrides.refusal === 'no-actor-token' || result.variant === 'no-actor-token') {
+      delete request.actor_token_type
+      delete request.actor_token
+    }
+    if (overrides.refusal === 'actor-token-type-access' || result.variant === 'actor-token-type-access') request.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
+    if (body) {
       const tokenTypes = ['urn:ietf:params:oauth:token-type:access_token', 'urn:ietf:params:oauth:token-type:jwt']
       if (tokenTypes.includes(body.subject_token_type)) request.subject_token_type = body.subject_token_type
       if (Object.hasOwn(body, 'subject_token')) request.subject_token = typeof body.subject_token === 'string' ? '<redacted>' : null
@@ -249,7 +281,7 @@ function consoleRequest(stepId, source, result, overrides = {}) {
   }
   if (stepId === 'exchange-payouts') {
     const request = exchangeShape(true, source)
-    if (source === 'real' && result.actorTokenPresent !== true) {
+    if (result.variant === 'skip-concierge' || (source === 'real' && result.actorTokenPresent !== true)) {
       delete request.actor_token
       delete request.actor_token_type
     }

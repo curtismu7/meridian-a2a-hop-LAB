@@ -291,6 +291,12 @@ describe('Console first preparation', () => {
     view.unmount()
   })
 
+  it('8: the Sequence detail container and long narratives cannot overlap the request column', () => {
+    const prepared = readFileSync('src/preparation/preparation.css', 'utf8')
+    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.evcol__panel:has\(> \[data-testid="sequence-view"\]\)\s*\{\s*container:\s*flow-detail \/ inline-size;/)
+    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.sdp__col\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
   it('keeps the agent, conversation and draft mounted between Console and Details', async () => {
     api.runConsolePreset.mockResolvedValue({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     const view = render(<PreparationView source="mock" onReset={vi.fn()} />)

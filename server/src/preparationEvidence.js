@@ -24,6 +24,10 @@ function safeResponse(entry, recorded = false) {
   const body = { outcome: OUTCOMES.has(entry?.status) ? entry.status : 'unclear' }
   if (entry.reason) body.reason = text(entry.reason)
   if (d.decision) body.router = { matched: d.decision.matched === true, specialist: text(d.decision.specialist, 80), tool: text(d.decision.tool, 100) }
+  if (d.experiment && ['no-actor-token', 'skip-concierge'].includes(d.experiment.id)) {
+    const claims = Object.fromEntries(['sub', 'act', 'aud', 'scope', 'client_id', 'iss', 'exp', 'iat', 'nbf', 'agent_id'].filter((key) => d.experiment.claims?.[key] !== undefined).map((key) => [key, d.experiment.claims[key]]))
+    body.experiment = { id: d.experiment.id, exchangeAccepted: d.experiment.exchangeAccepted === true, actClaimPresent: typeof d.experiment.actClaimPresent === 'boolean' ? d.experiment.actClaimPresent : null, claims }
+  }
   if (d.result) body.result = { status: int(d.result.status), rows: Number.isInteger(d.result.rows) ? Math.max(0, d.result.rows) : 0 }
   if (entry.hopId === 'mcp-payouts') {
     body.gatewayContacted = d.gatewayContacted === true

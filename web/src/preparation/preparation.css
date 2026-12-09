@@ -1,6 +1,15 @@
 .preparation-note { overflow-wrap: anywhere; }
 [data-testid="preparation-view"] .rec-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 [data-testid="preparation-view"] .evcol__head { min-width: 0; }
+/* Sequence nests the same detail panel as FlowView: apply its existing narrow
+   container rule here too, rather than overlapping two columns in a side rail. */
+[data-testid="preparation-view"] .evcol__panel:has(> [data-testid="sequence-view"]) { container: flow-detail / inline-size; }
+/* A long tool name has no natural break. Bound the implicit text track so the
+   narrative cannot paint into the adjacent request/response column. */
+[data-testid="preparation-view"] .sdp__col { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+/* The empty topology's off-canvas nodes are intrinsic ReactFlow drawing state,
+   not page content; its canvas clips them just as the populated canvas does. */
+[data-testid="preparation-view"] .console-diagram__canvas > .topology-view { min-width: 0; overflow: hidden; }
 /* Lab-owned state only: the vendored kit owns these buttons and their layout. */
 [data-testid="preparation-view"] .console-prompt[aria-pressed="true"] {
   border-color: var(--console-link);

@@ -25,10 +25,17 @@ describe('Real refusal presentation', () => {
     expect(onSend.mock.calls[0][2]).toBeUndefined()
   })
 
-  it('says the variant was not refused when the upstream accepted it', () => {
-    render(<Hop step={step} state={{ ok: true, status: 200, refused: false, variantOutcome: 'accepted', outcome: 'PingOne accepted this variant; it was not refused.', response: { token_type: 'Bearer' }, variant: true }} onSend={() => {}} />)
-    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Not refused')
-    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('PingOne accepted this variant; it was not refused.')
+  it('labels expected no-actor acceptance and shows returned claims without exposing its token tab', () => {
+    const state = { ok: true, status: 200, refused: false, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false, variantClaims: { sub: 'jordan.ellis', aud: 'meridian-api', scope: 'mp:concierge' }, outcome: 'PingOne accepted as expected and issued a token without act.', response: { access_token: 'not-shown-as-claims', token_type: 'Bearer' } }
+    render(<Hop step={step} state={state} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('Accepted as expected')
+    expect(screen.getByTestId('variant-claims-third-party-exchange')).toHaveTextContent('act claim: absent')
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-api')
+    expect(screen.getByTestId('result-third-party-exchange')).not.toHaveTextContent('not-shown-as-claims')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('jordan.ellis')
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-api')
+    expect(screen.getByTestId('result-third-party-exchange')).not.toHaveTextContent('not-shown-as-claims')
   })
 
   it('shows an unknown-issuer mint as armed for the next exchange, not as a refused exchange', () => {
@@ -53,6 +60,26 @@ describe('Real refusal presentation', () => {
     render(<Hop step={step} state={{ ok: false, status: 503, variantOutcome, outcome, response: { error: 'temporarily_unavailable' }, variant: 'actor-token-type-access' }} onSend={() => {}} />)
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(label)
     expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(outcome)
+  })
+
+  it.each([
+    ['no-actor-token', 'third-party-exchange'],
+    ['skip-concierge', 'exchange-payouts'],
+  ])('renders Real accepted %s claims without exposing its raw token: %s', (variant, id) => {
+    const raw = 'raw-accepted-stub-not-rendered-as-text'
+    render(<Hop step={{ ...step, id }} state={{ ok: true, status: 200, variant, variantOutcome: 'accepted', variantClaims: { sub: 'jordan.ellis' }, response: { access_token: raw } }} onSend={() => {}} />)
+    const pane = screen.getByTestId(`result-${id}`)
+    expect(pane).toHaveTextContent('jordan.ellis')
+    expect(pane).not.toHaveTextContent(raw)
+    expect(pane).not.toHaveTextContent('accepted reply did not contain decodable claims')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId(`result-${id}`)).toHaveTextContent('jordan.ellis')
+    expect(screen.getByTestId(`result-${id}`)).not.toHaveTextContent(raw)
+  })
+
+  it('says explicitly when a Real accepted skip-concierge claim set cannot be decoded', () => {
+    render(<Hop step={{ ...step, id: 'exchange-payouts' }} state={{ ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', actClaimPresent: undefined, response: { access_token: 'undecodable' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('result-exchange-payouts')).toHaveTextContent('accepted reply did not contain decodable claims')
   })
 
   it('attributes the actor-less door refusal to the lab claim check, not PingOne', () => {
@@ -93,6 +120,34 @@ describe('Real refusal presentation', () => {
     const externalStep = { ...step, id: 'external-agent' }
     render(<Hop step={externalStep} state={{ ok: true, status: 200, response: { keys: [] } }} onSend={() => {}} />)
     expect(screen.queryByText('200', { selector: '.status' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['unknown-iss', 'Refused by the Mock issuer (simulation)', 'The mock PingOne simulation refused'],
+    ['actor-token-type-access', 'Refused by the Mock issuer (simulation)', 'The mock PingOne simulation refused'],
+    ['no-actor-token', 'Accepted by the Mock issuer as expected', 'The mock PingOne simulation accepted'],
+    ['skip-concierge', 'Accepted by the Mock issuer as expected', 'The mock PingOne simulation accepted'],
+    ['no-actor-token', 'Refused by the Mock issuer (simulation)', 'The mock issuer refused the no-actor exchange'],
+  ])('identifies %s as simulated mock issuer behavior, not a live PingOne reply', (variant, heading, outcome) => {
+    render(<Hop step={step} state={{ ok: variant === 'skip-concierge' || outcome.includes('accepted'), status: outcome.includes('accepted') ? 200 : 400, refused: !outcome.includes('accepted'), variant, variantOutcome: outcome.includes('accepted') ? 'accepted' : 'refused', actClaimPresent: false, outcome, response: { error: 'invalid_request' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).toHaveTextContent(heading)
+    expect(screen.getByTestId('variant-outcome-third-party-exchange')).not.toHaveTextContent('Refused by PingOne')
+  })
+
+  it('labels the one-shot skip-concierge door refusal as the mock lab claim check', () => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', outcome: "The Mock lab's own claim check refused", refused: { status: 401, error: 'missing_act_sub' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent("Refused by the Mock lab's own claim check (simulation)")
+  })
+
+  it.each([
+    ['other-specialist-tool', 'claim'],
+    ['wrong-door', 'claim'],
+  ])('labels a simulated %s refusal as the mock lab %s check', (variant, check) => {
+    const doorStep = { ...step, id: 'mcp-payouts', refusals: [] }
+    render(<Hop step={doorStep} state={{ ok: true, variant, variantOutcome: 'refused', variantChecker: 'lab', variantCheck: check, outcome: `The Mock lab's simulated local ${check} check refused this call.`, refused: { status: 403, error: 'refused' } }} onSend={() => {}} />)
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent(`Refused by the Mock lab's own ${check} check (simulation)`)
+    expect(screen.getByTestId(`variant-outcome-mcp-payouts`)).not.toHaveTextContent(`Refused by the Mock lab's own ${check === 'claim' ? 'policy' : 'claim'} check`)
   })
 
   it('keeps the existing object-shaped refusal status used by Mock doors', () => {

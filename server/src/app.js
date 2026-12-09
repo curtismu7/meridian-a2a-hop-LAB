@@ -67,8 +67,13 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   let engineTail = Promise.resolve()
   let engineGeneration = 0
   const enqueue = (work, { cancel = false } = {}) => {
-    const generation = engineGeneration
-    const run = engineTail.then(async () => cancel && generation !== engineGeneration ? { cancelled: true } : work(() => generation === engineGeneration))
+    const run = engineTail.then(async () => {
+      // Read both generations when dequeued: an earlier reset may have arrived
+      // after this request reached Express but before its I/O actually starts.
+      const generation = engineGeneration
+      return cancel && run.generation !== generation ? { cancelled: true } : work(() => generation === engineGeneration)
+    })
+    run.generation = engineGeneration
     engineTail = run.catch(() => {})
     return run
   }
@@ -173,13 +178,15 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   })
 
   app.post('/api/flow/reset', async (req, res) => {
-    engineGeneration += 1
-    await enqueue(() => {
-      flow.reset()
-      realFlow.reset()
-      runLog.reset()
-      recordingCapture.clear()
-    })
+    if (req.workspaceId === DEFAULT_WORKSPACE) {
+      engineGeneration += 1
+      await enqueue(() => {
+        flow.reset()
+        realFlow.reset()
+        runLog.reset()
+        recordingCapture.clear()
+      })
+    }
     res.json({ ok: true })
   })
 
@@ -212,11 +219,13 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
 
   app.post('/api/flow/run', async (req, res) => {
     const { step, overrides } = req.body || {}
-    const result = await enqueue((current) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId, current }), { cancel: true })
-      .catch((error) => {
-        if (error instanceof ExperimentBoundaryError) return { ok: false, step, status: error.status, variant: overrides?.refusal, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: error.code, error_description: error.message } }
-        throw error
-      })
+    let result
+    try {
+      result = await enqueue((current) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId, current }), { cancel: true })
+    } catch (e) {
+      if (!(e instanceof ExperimentBoundaryError)) throw e
+      return res.status(e.status).json({ ok: false, step, status: e.status, variant: overrides.refusal, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: e.code, error_description: e.message } })
+    }
     if (result.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
     const { entry: _entry, ...response } = result
     res.json(response)

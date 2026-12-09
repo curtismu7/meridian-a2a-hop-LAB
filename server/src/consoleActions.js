@@ -4,9 +4,8 @@ import { stepById } from './flow/steps.js'
 
 const THIRD_PARTY = stepById('third-party-exchange')
 const MCP = stepById('mcp-payouts')
-// Public, invalid Mock fixture: never signed, issued or trusted by this lab.
-const UNKNOWN_ISSUER = `header.${Buffer.from(JSON.stringify({ iss: 'https://evil.example', sub: 'jordan' })).toString('base64url')}.sig`
-const exchangeRequest = (body) => ({ request: { ...THIRD_PARTY.request, body: { ...THIRD_PARTY.request.body, ...body } } })
+// All named Mock experiments are executed by ID on the server. Their public
+// overrides contain no caller-built token endpoints, bodies or credentials.
 const doorRequest = (body) => ({ body: { ...MCP.request.body, ...body } })
 const mockOnly = new Set(['unknown-iss', 'actor-token-type-access', 'no-actor-token'])
 
@@ -30,10 +29,10 @@ export const CONSOLE_PRESETS = [
   intent('account-balance', 'Check my account balance'),
   intent('guest-payment', 'Take a guest payment'),
   intent('no-specialist', 'Where is my booking?'),
-  refusal('unknown-iss', THIRD_PARTY, exchangeRequest({ subject_token: UNKNOWN_ISSUER })),
-  refusal('actor-token-type-access', THIRD_PARTY, exchangeRequest({ actor_token_type: 'urn:ietf:params:oauth:token-type:access_token' })),
-  refusal('no-actor-token', THIRD_PARTY, exchangeRequest({ actor_token: undefined, actor_token_type: undefined })),
-  refusal('skip-concierge', MCP, doorRequest({ token: '{token:person}' })),
+  refusal('unknown-iss', THIRD_PARTY, { refusal: 'unknown-iss' }),
+  refusal('actor-token-type-access', THIRD_PARTY, { refusal: 'actor-token-type-access' }),
+  refusal('no-actor-token', THIRD_PARTY, { refusal: 'no-actor-token' }),
+  refusal('skip-concierge', MCP, { refusal: 'skip-concierge' }),
   refusal('other-specialist-tool', MCP, doorRequest({ tool: 'take_guest_payment' })),
   refusal('wrong-door', MCP, doorRequest({ door: 'meridian-payments' })),
 ]
@@ -84,7 +83,23 @@ export async function runConsolePreset({ source, id, runStep, signedIn }) {
     const stopped = stop(result, step)
     if (stopped) return stopped
   }
-  const result = await runStep(preset.run.step, structuredClone(preset.run.overrides))
+  // The untrusted mint and its one-shot use are two engine calls. Keeping them
+  // in this preset closure preserves their ordering; a normal Send consumes a
+  // pair already armed by Step through instead of minting another one.
+  if (id === 'unknown-iss') {
+    const armed = await runStep('external-agent', { refusal: 'unknown-iss' })
+    const stopped = stop(armed, 'external-agent')
+    if (stopped) return stopped
+  }
+  if (id === 'skip-concierge') {
+    const exchange = await runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    executed.push('exchange-payouts')
+    const stopped = stop(exchange, 'exchange-payouts')
+    if (stopped) return stopped
+  }
+  // skip-concierge is a preset-only marker, not a caller-supplied door request.
+  // The real engine selects its one-shot token before interpreting its override.
+  const result = await runStep(preset.run.step, id === 'unknown-iss' ? {} : structuredClone(preset.run.overrides))
   executed.push(preset.run.step)
   return { presetId: id, pending: false, step: preset.run.step, executed }
 }

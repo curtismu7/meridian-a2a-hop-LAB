@@ -226,6 +226,50 @@ describe('Real variant replies in run observability', () => {
     expect(JSON.stringify(event)).not.toContain('previous-actor')
   })
 
+  it('records the no-actor response as accepted-as-expected with decoded missing-act evidence', () => {
+    const token = `stub.${Buffer.from(JSON.stringify({ sub: 'new-person' })).toString('base64url')}.stub`
+    const logs = []
+    const log = createRunLog({ write: (line) => logs.push(line) })
+    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false, response: { access_token: token } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    log.record(event)
+    expect(event).toMatchObject({ outcome: 'allowed', sub: 'new-person', actor: 'unknown', detail: { actClaimPresent: false } })
+    expect(event.message).toMatch(/accepted as expected/i)
+    expect(event.message).toMatch(/no act claim/i)
+    expect(JSON.stringify(event)).not.toContain(token)
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+    expect(logs[0]).not.toContain(token)
+  })
+
+  for (const source of ['mock', 'real']) {
+    for (const payload of [[], 'primitive', { aud: 'meridian-api' }]) {
+      it(`does not infer absent act or inherit identity for malformed/subject-less ${source} returned claims: ${JSON.stringify(payload)}`, () => {
+        const lines = []
+        const log = createRunLog({ write: (line) => lines.push(line) })
+        const raw = `stub.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`
+        const result = { ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: undefined, response: { access_token: raw } }
+        const [event] = observeStep({ source, stepId: 'third-party-exchange', result, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+        log.record(event)
+        const malformed = !payload || typeof payload !== 'object' || Array.isArray(payload)
+        expect(event).toMatchObject({ actor: 'unknown', sub: 'unknown', detail: { actClaimPresent: malformed ? null : false } })
+        expect(event.message).toMatch(malformed ? /could not be decoded/ : /accepted as expected/)
+        if (malformed) expect(event.detail).not.toHaveProperty('user')
+        expect(event.line).toContain(malformed ? 'act=unknown' : 'act=absent')
+        expect(JSON.stringify(event)).not.toContain('previous-actor')
+        expect(lines[0]).not.toContain('previous-actor')
+        expect(lines[0]).toContain('actor=unknown')
+      })
+    }
+  }
+
+  it('uses the supplied Mock claim evidence when the raw experiment token is redacted', () => {
+    const [event] = observeStep({ source: 'mock', stepId: 'third-party-exchange', result: { ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', variantClaims: { sub: 'new-person', aud: 'meridian-concierge' }, actClaimPresent: false, response: { access_token: undefined } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ actor: 'unknown', sub: 'new-person', outcome: 'allowed', detail: { actClaimPresent: false, user: 'new-person' } })
+    expect(event.message).toMatch(/accepted as expected/)
+    expect(event.line).toContain('act=absent')
+    expect(event.detail).not.toHaveProperty('agent')
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+  })
+
   it('records a sign-in transport failure as info, not refused', () => {
     const [event] = observeSignIn({ source: 'real', outcome: { ok: false, status: 502, response: { error: 'signin_unreachable' } }, who: {} })
     expect(event).toMatchObject({ outcome: 'info', product: 'PingOne sign-in reply' })

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
+import express from 'express'
 import { createApp } from '../src/app.js'
 const { createFlow: createMockFlow } = await vi.importActual('../src/flow/orchestrator.js')
 import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
@@ -168,7 +169,9 @@ describe('Console data: current Mock run', () => {
     const data = (await consoleData()).body
     const guard = data.trace.at(-1)
     expect(guard.hopId).toBe('third-party-exchange')
-    expect(guard.status).toBe('refused')
+    expect(guard.status).toBe('unclear')
+    expect(guard.reason).toMatch(/no act claim|no agent identity/i)
+    expect(guard.detail.experiment).toMatchObject({ id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan', aud: 'meridian-concierge', scope: 'mp:concierge' } })
     expect(guard.detail.request).not.toHaveProperty('actor_token')
     expect(guard.detail.request).not.toHaveProperty('actor_token_type')
     expect(guard.detail.request).toMatchObject({ subject_token: '<redacted>', audience: 'meridian-concierge' })
@@ -244,7 +247,7 @@ describe('Console data: current Mock run', () => {
     expect((await consoleData()).body.trace).toHaveLength(5)
   })
 
-  it('executes all six existing refusal presets at their real refusal hop', async () => {
+  it('executes all six experiment presets and distinguishes actual refusals from accepted actor-less evidence', async () => {
     const actions = (await consoleData()).body.promptCategories.find((category) => category.id === 'refusal-cases').prompts
     for (const action of actions) {
       await request(app).post('/api/flow/reset')
@@ -253,10 +256,18 @@ describe('Console data: current Mock run', () => {
       expect(res.body, action.id).toMatchObject({ presetId: action.id, step: action.run.step, pending: false })
       expect(res.body.executed, action.id).toContain(action.run.step)
       const data = (await consoleData()).body
-      expect(data.hops.find((hop) => hop.id === action.run.step), action.id).toMatchObject({ status: 'refused', reason: expect.stringMatching({
+      if (action.id === 'skip-concierge') {
+        expect(res.body.executed.slice(-2)).toEqual(['exchange-payouts', 'mcp-payouts'])
+        expect(data.trace.at(-2).hopId).toBe('exchange-payouts')
+        expect(data.trace.at(-2).status).toBe('unclear')
+        expect(data.trace.at(-2).detail.experiment).toMatchObject({ id: 'skip-concierge', exchangeAccepted: true })
+        expect(data.trace.at(-2).detail.request).not.toHaveProperty('actor_token')
+        expect(data.trace.at(-1).detail).toMatchObject({ gatewayContacted: true, resultSource: 'gateway', refused: { status: 401, error: 'missing_act_sub' } })
+      }
+      expect(data.hops.find((hop) => hop.id === action.run.step), action.id).toMatchObject({ status: action.id === 'no-actor-token' ? 'unclear' : 'refused', reason: expect.stringMatching({
         'unknown-iss': /authorization server refused/i,
         'actor-token-type-access': /access_token is refused/,
-        'no-actor-token': /actor_token is required/,
+        'no-actor-token': /no agent identity.*sent to a door/i,
         'skip-concierge': /act\.sub/,
         'other-specialist-tool': /^The door refused the requested tool/,
         'wrong-door': /^The door refused the token because its scope is not valid for this specialist door/,
@@ -786,6 +797,17 @@ describe('Real flow renewals with a fully stubbed PingOne client', () => {
   })
 })
 
+// Synchronize after this route's JSON body is available to Express, so the
+// route can increment the generation before the test releases pending I/O.
+function afterJsonArrival(path, arrived) {
+  const inner = app
+  const body = express.json({ limit: '256kb' })
+  app = (req, res) => body(req, res, () => {
+    if (req.method === 'POST' && req.url === path) arrived()
+    inner(req, res)
+  })
+}
+
 describe('Console run mode and Real generation coverage', () => {
   afterEach(() => { vi.restoreAllMocks() })
   it('9: snapshots the run mode so a mid-preset switch cannot call the Real engine', async () => {
@@ -806,13 +828,16 @@ describe('Console run mode and Real generation coverage', () => {
       return engine
     })
     app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    let announceSwitch
+    const switchArrived = new Promise((resolve) => { announceSwitch = resolve })
+    afterJsonArrival('/api/mode', announceSwitch)
     const preset = request(app).post('/api/console-data/run').send({ presetId: 'other-specialist-tool' })
-    preset.then(() => {})
+    preset.then(() => {}, () => {})
     await vi.waitFor(() => expect(realFlow.release).toEqual(expect.any(Function)))
     let switched = false
     const switching = request(app).post('/api/mode').send({ mode: 'real' })
-    switching.then(() => { switched = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    switching.then(() => { switched = true }, () => {})
+    await switchArrived
     expect(switched).toBe(false)
     realFlow.release()
     const response = await preset
@@ -896,13 +921,16 @@ describe('Console execution ownership', () => {
     Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
     app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [], recordingConfig: { realHosts: ['real.invalid'] } })
     expect((await request(app).get('/api/info')).body).toMatchObject({ mode: 'real', realConfigured: true })
+    let announceReset
+    const resetArrived = new Promise((resolve) => { announceReset = resolve })
+    afterJsonArrival('/api/flow/reset', announceReset)
     const pending = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
-    pending.then(() => {}) // Supertest starts a request when it is awaited or then'd.
+    pending.then(() => {}, () => {}) // Call Supertest's then method: assigning the property would replace it and delay the request.
     await vi.waitFor(() => expect(realFlow.calls).toContain('concierge-decides'))
     const resetting = request(app).post('/api/flow/reset')
     let resetSettled = false
-    resetting.then(() => { resetSettled = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    resetting.then(() => { resetSettled = true }, () => {})
+    await resetArrived
     expect(resetSettled).toBe(false)
     realFlow.release()
     expect((await pending).status).toBe(409)
@@ -926,13 +954,16 @@ describe('Console execution ownership', () => {
     }
     Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'real' })
     app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    let announceSwitch
+    const switchArrived = new Promise((resolve) => { announceSwitch = resolve })
+    afterJsonArrival('/api/mode', announceSwitch)
     const signingIn = request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
-    signingIn.then(() => {})
+    signingIn.then(() => {}, () => {})
     await vi.waitFor(() => expect(release).toEqual(expect.any(Function)))
     let switchSettled = false
     const switching = request(app).post('/api/mode').send({ mode: 'mock' })
-    switching.then(() => { switchSettled = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    switching.then(() => { switchSettled = true }, () => {})
+    await switchArrived
     expect(switchSettled).toBe(false)
     release()
     expect((await signingIn).status).toBe(409)
@@ -965,16 +996,19 @@ describe('Console execution ownership', () => {
       return engine
     })
     app = createApp({ runLogWrite: () => {}, runObsReaders: [] })
+    let announceRoute
+    const routeArrived = new Promise((resolve) => { announceRoute = resolve })
+    afterJsonArrival('/api/flow/reset', announceRoute)
     const minting = request(app).post('/api/flow/external-tokens')
-    minting.then(() => {})
+    minting.then(() => {}, () => {})
     await vi.waitFor(() => expect(releases).toHaveLength(1))
     let resetSettled = false
     const resetting = request(app).post('/api/flow/reset')
-    resetting.then(() => { resetSettled = true })
+    resetting.then(() => { resetSettled = true }, () => {})
     let presetSettled = false
     const preset = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
-    preset.then(() => { presetSettled = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    preset.then(() => { presetSettled = true }, () => {})
+    await routeArrived
     expect(resetSettled).toBe(false)
     expect(presetSettled).toBe(false)
     expect(mints).toBe(1)
@@ -1012,14 +1046,17 @@ describe('Console execution ownership', () => {
       return twin
     }
     app = createApp({ realFlow, mockTwin, runLogWrite: () => {}, runObsReaders: [], recordingConfig: { realHosts: ['real.invalid'] } })
+    let announceSecond
+    const secondArrived = new Promise((resolve) => { announceSecond = resolve })
+    afterJsonArrival('/api/console-data/run', () => { if (releases.length === 1) announceSecond() })
     await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
     const first = request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
-    first.then(() => {})
+    first.then(() => {}, () => {})
     await vi.waitFor(() => expect(releases).toHaveLength(1))
     let secondSettled = false
     const second = request(app).post('/api/console-data/run').send({ presetId: 'guest-payment' })
-    second.then(() => { secondSettled = true })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    second.then(() => { secondSettled = true }, () => {})
+    await secondArrived
     expect(secondSettled).toBe(false)
     expect(releases).toHaveLength(1) // no overlapping engine operation, even before it blocks
     releases[0]()
@@ -1067,11 +1104,11 @@ describe('Console data: same adapter over stubbed Real steps', () => {
           'mcp-payouts': { ok: true, step, status: 200, response: { jsonrpc: '2.0', result: { content: [] } }, gatewayTrace: [{ status: 200, trace: { source: 'real' } }] },
         }[step] ?? { ok: false, step, status: 404, error: 'unknown_step' }
         const refusals = {
-          'person-token': { status: 401, error: 'missing_act_sub', reason: 'Privilege requires act.sub on this door; a person token cannot be used.' },
+          'actor-less': { status: 401, error: 'missing_act_sub', reason: "The lab's own claim check requires act.sub; the actor-less experiment token does not carry it." },
           'other-tool': { status: 403, error: 'tool_not_allowed', reason: "The policy lists only this specialist's tools, and take_guest_payment is not one." },
           'wrong-door': { status: 403, error: 'insufficient_scope', reason: 'The token is not scoped for this specialist door (aud meridian-payouts-rs).' },
         }
-        const refusal = step === 'mcp-payouts' && (overrides.body?.token === '{token:person}' ? refusals['person-token'] : overrides.body?.tool === 'take_guest_payment' ? refusals['other-tool'] : overrides.body?.door === 'meridian-payments' ? refusals['wrong-door'] : null)
+        const refusal = step === 'mcp-payouts' && (overrides.refusal === 'skip-concierge' ? refusals['actor-less'] : overrides.body?.tool === 'take_guest_payment' ? refusals['other-tool'] : overrides.body?.door === 'meridian-payments' ? refusals['wrong-door'] : null)
         results.push(step)
         return refusal ? { ok: true, step, refused: refusal, traceNote: 'Stubbed Real local claim pre-check; no gateway call.' } : result
       },

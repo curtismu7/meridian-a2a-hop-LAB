@@ -47,6 +47,26 @@ describe('Console evidence projection', () => {
     expect(partial.some((hop) => hop.id === 'delegation-chain')).toBe(false)
   })
 
+  it('surfaces accepted experiment claims without calling them an ordinary completion or door decision', () => {
+    const experiment = {
+      id: 'e1', at: '2026-12-08T10:00:01Z', hopId: 'third-party-exchange', status: 'unclear',
+      reason: 'The returned token has no act claim. No agent identity is recorded; nothing was sent to a door.',
+      detail: { status: 200, response: { status: 200 }, experiment: { id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan', raw: 'must-not-cross' } } },
+    }
+    const hops = evidenceForTrace(data, ['e1'], [experiment])
+    expect(hops).toHaveLength(1)
+    expect(hops[0].verdict).toBe('error')
+    // The pinned catalog owns the terminal error fact; the safe response keeps
+    // the measured console outcome and HTTP 200 experiment evidence.
+    expect(hops[0].fact).toBe('failed')
+    expect(hops[0].response.status).toBe(200)
+    expect(hops[0].response.body.outcome).toBe('unclear')
+    expect(hops[0].response.body.experiment).toEqual({ id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan' } })
+    expect(hops[0].decision).toBeUndefined()
+    expect(hops[0].note).toMatch(/nothing was sent to a door/i)
+    expect(JSON.stringify(hops)).not.toContain('must-not-cross')
+  })
+
   it('keeps redacted claims only, including nested delegation', () => {
     const cards = redactedTokens(data)
     expect(cards.text).toContain('Redacted token claims')
