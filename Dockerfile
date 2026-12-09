@@ -9,6 +9,7 @@ RUN npm ci --no-audit --no-fund
 COPY web web
 # The preparation shares its pure server-owned evidence projection and pinned catalog with the build.
 COPY server/src/preparationEvidence.js server/src/preparationEvidence.js
+COPY server/src/tokenClaims.js server/src/tokenClaims.js
 COPY server/src/vendor server/src/vendor
 # web/src/App.jsx imports ../../docs/talk-track.md?raw, so the build stage needs docs/ (only web/dist reaches the final image).
 COPY docs docs
