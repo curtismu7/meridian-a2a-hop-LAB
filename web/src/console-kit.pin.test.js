@@ -18,9 +18,10 @@ function canonical(name) {
     return result.stdout
   }
   archive ||= mkdtempSync(path.join(tmpdir(), 'meridian-console-kit-'))
-  const result = spawnSync('curl', ['--fail', '--silent', '--show-error', '--connect-timeout', '5', '--max-time', '10', `https://raw.githubusercontent.com/curtismu7/AI-DEMO-Standalone/${COMMIT}/${relative}`], { encoding: null, maxBuffer: 10 * 1024 * 1024, timeout: 15000 })
+  const file = path.join(archive, name)
+  const result = spawnSync('gh', ['api', `repos/curtismu7/AI-DEMO-Standalone/contents/${relative}?ref=${COMMIT}`, '--jq', '.content'], { encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`Cannot fetch the pinned canonical ${name}`)
-  return result.stdout
+  return Buffer.from(result.stdout.trim(), 'base64')
 }
 afterAll(() => { if (archive) rmSync(archive, { recursive: true, force: true }) })
 

@@ -131,16 +131,16 @@ function claimsOf(raw) {
 export function observeStep({ source, stepId, result, who = {} }) {
   const out = []
   const noActorReply = result?.variant === 'no-actor-token' && result?.variantOutcome === 'accepted'
-  const heldReply = source === 'mock' && result?.variant === 'skip-concierge'
+  const heldReply = result?.variant === 'skip-concierge'
   // Mock normally redacts its token from the reply; its validated claim evidence is supplied separately.
-  const variantClaims = result?.variantOutcome === 'accepted'
-    ? (noActorReply || heldReply) && result.variantClaims !== undefined ? result.variantClaims : claimsOf(result.response?.access_token)
-    : null
+  const variantClaims = (noActorReply || heldReply) && result.variantClaims !== undefined
+    ? result.variantClaims
+    : result?.variantOutcome === 'accepted' ? claimsOf(result.response?.access_token) : null
   // A variant without valid claims cannot inherit an identity from the previous, unrelated token.
   const subject = variantClaims?.sub ?? ((noActorReply || heldReply) ? 'unknown' : who.sub)
   // When this token has no act claim there is no actor: never inherit one from the previous hop.
   const variantActor = variantClaims ? variantClaims.act?.client_id || variantClaims.act?.sub || null : (noActorReply || heldReply) ? null : who.actor
-  const actor = (variantClaims || noActorReply) && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
+  const actor = (variantClaims || noActorReply || heldReply) && !variantActor ? 'unknown' : variantActor || subject || 'unknown'
   const base = { source, actor, sub: subject }
   if (!result || typeof result !== 'object') return out
 
@@ -163,15 +163,20 @@ export function observeStep({ source, stepId, result, who = {} }) {
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : skipped ? 'person to the payouts specialist, skipping the concierge actor' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
     const noActor = result.variant === 'no-actor-token'
-    const issued = noActor && variantClaims && Object.hasOwn(variantClaims, 'act') === false
+    const actVariant = noActor || result.variant === 'skip-concierge'
+    // Presence was measured on the unfiltered payload. The display allow-list
+    // may drop an opaque actor object or one beyond its bounded key window.
+    const actClaimPresent = actVariant ? (typeof result.actClaimPresent === 'boolean' ? result.actClaimPresent : noActorEvidence(result.response?.access_token).actClaimPresent ?? null) : null
+    const issued = noActor && actClaimPresent === false
       ? `Exchange ${what}: accepted as expected; the returned token has no act claim, so no agent identity is recorded for ${text(subject, 60)}. Consumers that need it must require act.sub`
-      : noActor && variantClaims ? `Exchange ${what}: accepted, but the returned token unexpectedly contains act`
+      : noActor && actClaimPresent === true ? `Exchange ${what}: accepted, but the returned token unexpectedly contains act`
         : noActor ? `Exchange ${what}: accepted, but its returned claims could not be decoded; act absence could not be established`
           : skipped ? source === 'mock' ? `Exchange ${what}: issued for ${text(subject, 60)}; the mock simulation accepted as expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
+    // Keep 5xx as WARN; the outcome itself distinguishes measured upstream failure.
     out.push({ ...base, layer: 'agent', outcome, level: result.status >= 500 ? 'WARN' : undefined, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
-      line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)} act=${noActor ? variantClaims ? Object.hasOwn(variantClaims, 'act') ? 'present' : 'absent' : 'unknown' : 'unchanged'}`,
-      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`}). No refusal was reported` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
-      detail: { step: stepId, status: result.status, ...err.detail, ...(noActor ? { actClaimPresent: variantClaims ? Object.hasOwn(variantClaims, 'act') : null } : {}), ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
+      line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)} act=${actVariant ? actClaimPresent === true ? 'present' : actClaimPresent === false ? 'absent' : 'unknown' : 'unchanged'}`,
+      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      detail: { step: stepId, status: result.status, ...err.detail, ...(actVariant ? { actClaimPresent } : {}), ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
   }
 
   if (stepId === 'mcp-payouts') {
@@ -182,10 +187,11 @@ export function observeStep({ source, stepId, result, who = {} }) {
       const passed = decisions.filter((d) => d.outcome === 'pass').length
       if (doorFailed) {
         const status = result.refused?.status
-        out.push({ ...base, layer: 'gateway', outcome: 'refused', product: 'lab mock Privilege door',
+        const unknownHeldToken = result.variantOutcome === 'unknown' && result.variantChecker === 'lab'
+        out.push({ ...base, layer: 'gateway', outcome: unknownHeldToken ? 'info' : 'refused', product: 'lab mock Privilege door',
           line: `door layer=gateway check=${decisions.indexOf(failed) + 1} status=${lineValue(status, 4)}`,
-          message: result.variant === 'skip-concierge' ? "The Mock lab's own claim check refused the actor-less token: required act.sub is missing. No real Privilege gateway was called" : result.variant ? `The Mock lab's simulated local claim check refused ${result.variant} (HTTP ${status}, ${text(result.refused?.error, 60)}); no real Privilege gateway answered` : `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
-          detail: { check: failed.id, status, error: result.refused?.error, checksPassed: passed } })
+          message: result.variant === 'skip-concierge' ? unknownHeldToken ? "The Mock lab's own claim check could not decode the held token: required act.sub presence is unknown, not established as missing. No real Privilege gateway was called" : "The Mock lab's own claim check refused the actor-less token: required act.sub is missing. No real Privilege gateway was called" : result.variant ? `The Mock lab's simulated local claim check refused ${result.variant} (HTTP ${status}, ${text(result.refused?.error, 60)}); no real Privilege gateway answered` : `The mock door refused: check "${failed.id}" failed (HTTP ${status}, ${text(result.refused?.error, 60)})`,
+          detail: { check: failed.id, status, error: result.refused?.error, checksPassed: passed, ...(result.variant === 'skip-concierge' && Object.hasOwn(result, 'actClaimPresent') ? { actClaimPresent: result.actClaimPresent ?? null } : {}) } })
       } else if (decisions.length) {
         out.push({ ...base, layer: 'gateway', outcome: 'allowed', product: 'lab mock Privilege door',
           line: `door layer=gateway checks=${passed}`,
@@ -206,13 +212,17 @@ export function observeStep({ source, stepId, result, who = {} }) {
         }
       }
     } else {
-      // The actor-less claim set belongs to this one door call only; it is not appended to the normal captured chain.
-      const doorClaims = result.variant === 'skip-concierge' ? result.variantClaims : null
-      const eventBase = result.variant === 'skip-concierge' ? { ...base, sub: doorClaims ? doorClaims.sub ?? 'unknown' : 'unknown', actor: doorClaims?.act?.client_id || doorClaims?.act?.sub || 'unknown' } : base
+      // Attribute the token actually sent: an ordinary retained payouts token
+      // can be older than the newest sign-in captured in the shared engine.
+      // The actor-less claim set likewise belongs to this one door call only;
+      // neither token is appended to the normal captured chain here.
+      const sent = Object.hasOwn(result, 'sentToken')
+      const doorClaims = result.variant === 'skip-concierge' ? result.variantClaims : sent ? claimsOf(result.sentToken) : null
+      const eventBase = result.variant === 'skip-concierge' || sent ? { ...base, sub: doorClaims?.sub ?? 'unknown', actor: doorClaims?.act?.client_id || doorClaims?.act?.sub || 'unknown' } : base
       const ex = result.gatewayTrace?.[0]
       if (ex && typeof ex.status === 'number') {
-        const outcome = doorReplyOutcome(ex.status, result.response)
-        const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : outcome === 'info' ? '. No reported permit or refusal' : ''
+        const outcome = result.variantOutcome === 'unknown' ? 'info' : doorReplyOutcome(ex.status, result.response)
+        const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && result.variantOutcome === 'unknown' ? ', but it did not establish an allow or refusal for this experiment' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : outcome === 'info' ? '. No reported permit or refusal' : ''
         out.push({ ...eventBase, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
           line: `door layer=gateway reply status=${lineValue(ex.status, 4)}`,
           message: `The Privilege gateway replied HTTP ${ex.status}${why} to the ${result.variant === 'skip-concierge' ? 'actor-less token call' : 'door call'}. This is the reply the lab received, not a gateway log line`,
@@ -224,7 +234,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
           detail: {} })
       } else if (result.traceNote) {
         // The lab's own claim check, or the local-backends fallback: nothing reached the gateway, so no layer owns this decision.
-        out.push({ ...eventBase, layer: null, outcome: result.refused ? 'refused' : result.variantOutcome === 'unknown' ? 'info' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
+        out.push({ ...eventBase, layer: null, outcome: result.variantOutcome === 'unknown' ? 'info' : result.refused ? 'refused' : 'allowed', product: 'lab', line: 'check layer=none', message: text(result.traceNote, 280), detail: {} })
       }
     }
   }

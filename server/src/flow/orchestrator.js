@@ -181,9 +181,15 @@ export function createFlow() {
       const detail = doors.checkDoorDetailed(body.door, body.token, body.tool)
       const exchange = (status, answer, extra) => ({ step, doorId: body.door, token: body.token, tool: body.tool, args: body.arguments, detail, status, body: answer, extra })
       if (actorless && !decode(heldToken)?.act?.sub) {
-        const refused = { status: 401, error: 'missing_act_sub', reason: 'The Mock lab requires an act.sub claim identifying the delegating agent.' }
-        const check = { id: 'act.sub', label: 'Required claim: act.sub', outcome: 'fail', evidence: 'act.sub is absent' }
-        return { ok: true, step: stepId, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantCheck: 'claim', variantClaims: decode(heldToken), outcome: "The Mock lab's own claim check refused the actor-less token as expected: act.sub is missing. No real Privilege gateway was called; the one-shot token is consumed.", refused, gatewayTrace: [mockDoorExchange(exchange(401, refused, check))] }
+        const evidence = noActorEvidence(heldToken)
+        const readable = typeof evidence.actClaimPresent === 'boolean'
+        const refused = readable
+          ? { status: 401, error: 'missing_act_sub', reason: 'The Mock lab requires an act.sub claim identifying the delegating agent.' }
+          : { status: 401, error: 'invalid_token', reason: "The Mock lab's own claim check refused the call: the held token did not decode, so act.sub absence could not be established." }
+        const check = readable
+          ? { id: 'act.sub', label: 'Required claim: act.sub', outcome: 'fail', evidence: 'act.sub is absent' }
+          : { id: 'token.decode', label: 'Token claims can be decoded', outcome: 'fail', evidence: 'act.sub presence is unknown because the token did not decode' }
+        return { ok: true, step: stepId, variant: 'skip-concierge', variantOutcome: readable ? 'refused' : 'unknown', variantChecker: 'lab', variantCheck: 'claim', ...evidence, outcome: readable ? "The Mock lab's own claim check refused the actor-less token as expected: act.sub is missing. No real Privilege gateway was called; the one-shot token is consumed." : "The Mock lab's claim check cannot test required act.sub because this held token did not decode. The one-shot token is consumed; no real Privilege gateway was called and no missing-actor refusal was established.", refused, gatewayTrace: [mockDoorExchange({ ...exchange(401, refused), detail: { checks: [check] } })] }
       }
       if (detail.refusal) {
         const variantCheck = 'claim'
@@ -234,6 +240,8 @@ export function createFlow() {
     const res = await sendJson(req)
 
     if (res.status === 200 && res.json?.access_token && !noActor) {
+      // A repeated Mock sign-in keeps the still-valid external exchange inputs.
+      // The next explicit third-party exchange captures the new descendant token.
       const tokenKey = stepId === 'sign-in' ? 'person' : stepId === 'third-party-exchange' ? 'concierge' : 'payouts'
       state.tokens = { ...(state.tokens ?? {}), [tokenKey]: res.json.access_token }
       capture(step.title, res.json.access_token)
@@ -263,6 +271,12 @@ export function createFlow() {
   }
 
   async function mintExternalTokens({ issuer: issuerId } = {}) {
+    if (!issuerId) {
+      // Both ordinary mint routes supplant an armed one-shot experiment.
+      // Do this before signing so a late unknown-issuer reply cannot re-arm it.
+      unknownIssuerGeneration += 1
+      state.pendingUnknownIssuer = null
+    }
     const external = {
       subject: await issuer.issueExternalToken({ sub: 'jordan', agent_id: 'northbridge-runner-01', aud: 'meridian-concierge', ...(issuerId ? { iss: issuerId } : {}) }),
       actor: await issuer.issueExternalToken({ sub: 'northbridge-runner-01', agent_id: 'northbridge-runner-01', aud: 'meridian-concierge', ...(issuerId ? { iss: issuerId } : {}) }),

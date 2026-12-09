@@ -249,6 +249,14 @@ export default function App() {
           ...(detail.request ? { request: { ...step.request, ...(typeof detail.request.method === 'string' ? { method: detail.request.method } : {}), body: Object.fromEntries(Object.entries(detail.request).filter(([key]) => key !== 'method')) } } : {}),
           ...(detail.decision ? { decision: detail.decision } : {}),
           ...(detail.result ? { result: detail.result } : {}),
+          ...(detail.variant ? {
+            variant: detail.variant, variantOutcome: detail.variantOutcome,
+            ...(detail.variantClaims ? { variantClaims: detail.variantClaims } : {}),
+            ...(typeof detail.actClaimPresent === 'boolean' ? { actClaimPresent: detail.actClaimPresent } : {}),
+            ...(['lab', 'gateway'].includes(detail.variantChecker) ? { variantChecker: detail.variantChecker } : {}),
+            ...(['claim', 'policy'].includes(detail.variantCheck) ? { variantCheck: detail.variantCheck } : {}),
+            ...(typeof detail.note === 'string' ? { outcome: detail.note } : {}),
+          } : {}),
           ...(detail.refused ? { refused: detail.refused } : {}),
           // Console evidence intentionally minimizes request/response bodies. The
           // vendored panel expects full envelopes, so do not render partial records

@@ -40,6 +40,7 @@ export function replyForAction(result, data, recording = null, journalIds = null
   if (last.hopId === 'concierge-decides' && last.detail?.decision?.matched === false) return { who: 'Concierge', text: 'The concierge matched no specialist for this request. No specialist tool was called and no authorization permit is claimed.' }
   if (last.hopId === 'concierge-decides') return { who: 'Concierge', text: `The concierge chose ${last.detail?.decision?.specialist || 'a specialist'} for ${last.detail?.decision?.tool || 'the selected tool'}. This is routing, not an authorization permit.` }
   if (last.hopId === 'mcp-payouts') return { who: 'Agent', text: last.detail?.resultSource === 'local-backends' ? `The local backends returned ${last.detail?.result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : last.detail?.gatewayContacted ? 'The door returned a tool result. The evidence distinguishes its checks from the tool response.' : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
+  if (last.detail?.variantOutcome === 'accepted') return { who: 'Agent', text: text(last.reason) || 'The exchange accepted this experiment. Its returned-token evidence is below; no refusal is claimed.' }
   return { who: 'Agent', text: `${locale(data, last.hopId).title} completed. The response and redacted token claims are in Evidence.` }
 }
 

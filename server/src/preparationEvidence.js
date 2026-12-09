@@ -38,6 +38,22 @@ function safeResponse(entry, recorded = false) {
   // Token claims sit in the real body beside the redacted token field, never raw.
   const response = { ...(int(d.response?.status) ? { status: d.response.status } : {}), body }
   if (d.renewsChain === true) body.renewedGeneration = true
+  if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'].includes(d.variant)) {
+    body.variant = d.variant
+    if (['accepted', 'allowed', 'refused', 'unknown'].includes(d.variantOutcome)) body.variantOutcome = d.variantOutcome
+    if (['lab', 'gateway'].includes(d.variantChecker)) body.variantChecker = d.variantChecker
+    if (['claim', 'policy'].includes(d.variantCheck)) body.variantCheck = d.variantCheck
+    if (d.variantClaims && typeof d.variantClaims === 'object' && !Array.isArray(d.variantClaims)) body.claims = Object.fromEntries(Object.entries(d.variantClaims).slice(0, 20).map(([key, value]) => {
+      if (['sub', 'client_id', 'agent_id'].includes(key)) return [key, text(value, 200)]
+      if (key === 'scope') return [key, text(value)]
+      if (key === 'iss') return [key, text(value)]
+      if (key === 'aud') return [key, (Array.isArray(value) ? value : [value]).slice(0, 20).map((item) => text(item, 200)).filter(Boolean)]
+      if (['exp', 'iat', 'nbf'].includes(key)) return [key, typeof value === 'number' && Number.isFinite(value) ? value : null]
+      if (key === 'act' && value && typeof value === 'object' && !Array.isArray(value)) return [key, Object.fromEntries(['sub', 'client_id'].filter((name) => typeof value[name] === 'string' || (name === 'sub' && value[name] === null)).map((name) => [name, value[name] === null ? null : text(value[name], 200)]))]
+      return [key, null]
+    }))
+    body.actClaimPresent = typeof d.actClaimPresent === 'boolean' ? d.actClaimPresent : null
+  }
   if (!recorded && Array.isArray(entry.tokens)) for (const token of entry.tokens.slice(0, 20)) {
     if (!token || typeof token !== 'object' || token.raw !== null || token.redacted !== true) continue
     const role = ['person', 'external-agent-domain', 'payouts-specialist'].includes(token.role) ? token.role : 'captured'

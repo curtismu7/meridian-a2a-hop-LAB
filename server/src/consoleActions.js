@@ -1,6 +1,7 @@
 // Fixed, allowlisted Console actions. The public runner accepts only a preset ID:
 // it never accepts an arbitrary intent, request, token or override from the caller.
 import { stepById } from './flow/steps.js'
+import { ExperimentBoundaryError } from './flow/orchestrator.js'
 
 const THIRD_PARTY = stepById('third-party-exchange')
 const MCP = stepById('mcp-payouts')
@@ -65,9 +66,14 @@ const prerequisites = (step) => step === 'third-party-exchange'
     ? ['sign-in', 'external-agent', 'third-party-exchange']
     : ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts']
 
-export async function runConsolePreset({ source, id, runStep, signedIn }) {
+export async function runConsolePreset({ source, id, runStep, signedIn, workspaceId }) {
   const preset = presetFor(id, source)
   if (!preset) return null
+  // Recheck after the exclusive execution callback snapshots mode, before any
+  // prerequisite: an earlier queued mode switch changes which engine is used.
+  if (source === 'mock' && preset.category === 'refusal-cases' && workspaceId && workspaceId !== 'default') {
+    throw new ExperimentBoundaryError('Named Mock experiments are available only in the default workspace because their in-memory tokens are not workspace-scoped.')
+  }
   const executed = []
   const stop = (result, step) => {
     if (result?.piFlow || result?.needsMore) return { presetId: id, pending: true, reason: 'awaiting-sign-in', step, executed }
@@ -83,23 +89,28 @@ export async function runConsolePreset({ source, id, runStep, signedIn }) {
     const stopped = stop(result, step)
     if (stopped) return stopped
   }
-  // The untrusted mint and its one-shot use are two engine calls. Keeping them
-  // in this preset closure preserves their ordering; a normal Send consumes a
-  // pair already armed by Step through instead of minting another one.
-  if (id === 'unknown-iss') {
+  if (preset.run.overrides?.refusal === 'unknown-iss') {
     const armed = await runStep('external-agent', { refusal: 'unknown-iss' })
+    if (!executed.includes('external-agent')) executed.push('external-agent')
     const stopped = stop(armed, 'external-agent')
     if (stopped) return stopped
   }
-  if (id === 'skip-concierge') {
-    const exchange = await runStep('exchange-payouts', { refusal: 'skip-concierge' })
-    executed.push('exchange-payouts')
-    const stopped = stop(exchange, 'exchange-payouts')
+  if (preset.run.overrides?.refusal === 'skip-concierge') {
+    const exchanged = await runStep('exchange-payouts', { refusal: 'skip-concierge' })
+    if (!executed.includes('exchange-payouts')) executed.push('exchange-payouts')
+    const stopped = stop(exchanged, 'exchange-payouts')
     if (stopped) return stopped
   }
-  // skip-concierge is a preset-only marker, not a caller-supplied door request.
-  // The real engine selects its one-shot token before interpreting its override.
-  const result = await runStep(preset.run.step, id === 'unknown-iss' ? {} : structuredClone(preset.run.overrides))
-  executed.push(preset.run.step)
-  return { presetId: id, pending: false, step: preset.run.step, executed }
+  // Remove the ordinary prerequisite where this preset deliberately repeats a
+  // hop as its named experiment. The journal retains its actual execution IDs.
+  const experiment = preset.run.step
+  const overrides = structuredClone(preset.run.overrides)
+  // These two stateful experiments are followed by their ordinary Send, which
+  // consumes the untrusted pair or the held actor-less payouts token once.
+  if (overrides?.refusal === 'unknown-iss' || experiment === 'mcp-payouts') delete overrides.refusal
+  const result = await runStep(experiment, overrides)
+  const duplicates = executed.filter((step) => step === experiment).length - (preset.run.overrides?.refusal === 'skip-concierge' ? 1 : 0)
+  for (let i = 0; i < duplicates; i++) executed.splice(executed.indexOf(experiment), 1)
+  executed.push(experiment)
+  return { presetId: id, pending: false, step: experiment, executed }
 }

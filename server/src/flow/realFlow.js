@@ -138,9 +138,9 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       return { ok: true, step: stepId, piFlow: { id: opened.flow.id, status: opened.flow.status, _embedded: opened.flow._embedded } }
     }
 
-    if (stepId === 'exchange-payouts' || stepId === 'mcp-payouts') {
-      if (state.staleGeneration) return { ok: false, step: stepId, status: 400, response: { error: 'stale_run', error_description: 'A new sign-in started. Repeat the previous hops before using its downstream tokens.' } }
-    }
+    // Console's journal owns run-generation evidence boundaries. The ordinary
+    // downstream token remains usable as in the classic Door flow; only the
+    // one-shot experiment token is cleared by a repeat sign-in.
 
     if (stepId === 'external-agent') {
       const unknownIssuer = overrides.refusal === 'unknown-iss'
@@ -152,9 +152,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         state.pendingUnknownIssuer = { subject, actor }
         return { ok: true, step: stepId, external: { subject, actor }, response: { note: 'A separate pair was signed with an unregistered issuer. No PingOne exchange has happened at this minting step.', trustedIssuerRegistered: false, next: 'Open Third-party exchange and Send to use this pair once. PingOne decides whether to refuse that exchange; a following normal Send uses the trusted pair again.' } }
       }
-      // Replacing the external generation always starts a fresh descendant chain,
-      // including when a Console action replays prerequisites for the same person.
-      state.staleGeneration = false
+      // Replacing the external generation starts a fresh descendant chain.
       state.tokens = { person: state.tokens.person }
       state.externalSubjectToken = subject
       state.externalActorToken = actor
@@ -261,9 +259,16 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       if (!token) return { ok: false, step: stepId, status: 400, response: { error: 'no_payouts_token', error_description: 'Exchange for payouts first.' } }
       const tool = body.tool || overrides.tool || 'query_account_payouts'
       const doorCheck = doors.checkDoorReal(doorId, token, tool)
-      const variant = actorless ? { variant: 'skip-concierge', variantChecker: 'lab', variantClaims: decode(heldToken) } : {}
+      // The retained token can precede the newest sign-in. Let run observability
+      // attribute this exact call from the token sent, not another capture.
+      const variant = { sentToken: token, ...(actorless ? { variant: 'skip-concierge', variantChecker: 'lab', ...noActorEvidence(heldToken) } : {}) }
       // Nothing below this line is sent to the gateway when this lab refuses first or no door URL is set: no trace, and the page says why.
-      if (doorCheck) return { ok: true, step: stepId, ...variant, ...(actorless ? { variantOutcome: 'refused', outcome: "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway: required act.sub is missing." } : {}), refused: doorCheck, traceNote: actorless ? "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway." : "This lab's own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here." }
+      if (doorCheck) {
+        const unreadableHeldToken = actorless && doorCheck.error === 'invalid_token'
+        return { ok: true, step: stepId, ...variant, ...(actorless ? unreadableHeldToken
+          ? { variantOutcome: 'unknown', outcome: "The lab's claim check could not decode the held token, so required act.sub presence is unknown; no missing-actor refusal was established. The one-shot token is consumed and nothing was sent to the Privilege gateway." }
+          : { variantOutcome: 'refused', outcome: `The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway: ${doorCheck.reason}` } : {}), refused: doorCheck, traceNote: actorless ? unreadableHeldToken ? "The lab's claim check could not decode the held token; no allow or refusal was established before anything was sent to the Privilege gateway." : "The lab's own claim check refused the actor-less token before anything was sent to the Privilege gateway." : "This lab's own claim check refused the call before anything was sent to the gateway, so the gateway did nothing here." }
+      }
       // Live door: POST the tools/call to the configured Privilege door URL. Until doors are registered,
       // return the tool result from the local backends and say so (honest banner covers mode).
       const doorUrl = process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL
@@ -284,7 +289,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
         })
         text = await res.text()
       } catch (error) {
-        return { ok: false, step: stepId, ...(actorless ? { ...variant, variantChecker: 'gateway', variantOutcome: 'unknown', outcome: 'The Privilege gateway did not answer, so no allow or refusal was established for the actor-less token.' } : {}), status: 502, response: { error: 'door_unreachable', error_description: 'The call to the door did not complete.' }, gatewayTrace: [failedDoorExchange({ step: traceStep, url: doorUrl, token, rpc, error })] }
+        return { ok: false, step: stepId, ...variant, ...(actorless ? { variantChecker: 'gateway', variantOutcome: 'unknown', outcome: 'The Privilege gateway did not answer, so no allow or refusal was established for the actor-less token.' } : {}), status: 502, response: { error: 'door_unreachable', error_description: 'The call to the door did not complete.' }, gatewayTrace: [failedDoorExchange({ step: traceStep, url: doorUrl, token, rpc, error })] }
       }
       let response
       try { response = JSON.parse(text) } catch { response = {} }
@@ -293,7 +298,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       const outcome = gatewayOutcome === 'allowed' ? 'The Privilege gateway allowed the actor-less token; its own gate did not require act.sub for this call.'
         : gatewayOutcome === 'refused' ? `The Privilege gateway refused the actor-less token call (HTTP ${res.status}).`
         : `The Privilege gateway answered HTTP ${res.status}, but that did not establish an allow or refusal for the actor-less token.`
-      return { ok: res.status < 400, step: stepId, ...(actorless ? { ...variant, variantChecker: 'gateway', variantOutcome: gatewayOutcome, outcome } : {}), status: res.status, response, gatewayTrace: [realDoorExchange({ step: traceStep, url: doorUrl, token, rpc, res, text })] }
+      return { ok: res.status < 400, step: stepId, ...variant, ...(actorless ? { ...variant, variantChecker: 'gateway', variantOutcome: gatewayOutcome, outcome } : {}), status: res.status, response, gatewayTrace: [realDoorExchange({ step: traceStep, url: doorUrl, token, rpc, res, text })] }
     }
 
     return { ok: false, status: 404, error: 'unknown_step' }
@@ -333,9 +338,8 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
       clientSecret: S('WEB'),
     })
     if (exchanged.json.access_token) {
-      // Repeat sign-in renews only the person token. Descendant state from the
-      // former run cannot be used until the chain is deliberately replayed.
-      if (state.tokens.person) state.staleGeneration = true
+      // The one-shot experiment token was already invalidated on submission;
+      // repeat sign-in leaves the ordinary downstream chain unchanged.
       state.tokens.person = exchanged.json.access_token
       capture('Sign in', exchanged.json.access_token)
     }
@@ -355,7 +359,7 @@ export function createRealFlow({ netguard, pingone: injectedPingone } = {}) {
     state.piFlow = null
     state.externalSubjectToken = null
     state.externalActorToken = null
-    state.staleGeneration = false
+    // Reset also discards the journal generation in the app route.
     state.pendingUnknownIssuer = null
     disarmSkipConcierge()
   }

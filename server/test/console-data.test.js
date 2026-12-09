@@ -3,6 +3,7 @@ import request from 'supertest'
 import express from 'express'
 import { createApp } from '../src/app.js'
 const { createFlow: createMockFlow } = await vi.importActual('../src/flow/orchestrator.js')
+
 import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
 import { CONSOLE_PRESETS } from '../src/consoleActions.js'
 import { createRunLog, observeStep, observeSignIn, doorReplyOutcome } from '../src/runLog.js'
@@ -27,6 +28,7 @@ beforeEach(() => {
   app = createApp({ runLogWrite: (line) => runLogWrite.push(line), runObsReaders: [], replay: recordingLoader })
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   delete process.env.DEMO_MODE
   for (const key of Object.keys(REAL_ENV)) delete process.env[key]
 })
@@ -72,6 +74,49 @@ describe('Console data: no run and executable presets', () => {
     expect(refusals.every((prompt) => !prompt.run.overrides.request || prompt.run.overrides.request.headers.Authorization === '<redacted>')).toBe(true)
     expect(JSON.stringify(refusals)).not.toMatch(/\{external_subject_token\}|\{external_actor_token\}|\{basic:/)
     expect(JSON.stringify(res.body)).not.toContain(RAW)
+  })
+
+  it('does not mistake an unreadable Mock held token for missing act.sub', async () => {
+    const flowModule = await import('../src/flow/orchestrator.js')
+    const engine = createMockFlow()
+    const issue = engine.issuer.issueAccessToken.bind(engine.issuer)
+    let calls = 0
+    vi.spyOn(flowModule, 'createFlow').mockReturnValue(engine)
+    engine.issuer.issueAccessToken = async (...args) => ++calls === 2 ? 'malformed-token' : issue(...args)
+    const observation = []
+    app = createApp({ flow: engine, runLog: createRunLog({ write: (line) => observation.push(line) }), runLogWrite: () => {}, runObsReaders: [] })
+    await run({ step: 'sign-in' })
+    const exchange = await run({ step: 'exchange-payouts', overrides: { refusal: 'skip-concierge' } })
+    expect(exchange.body).toMatchObject({ variantOutcome: 'accepted' })
+    expect(exchange.body.actClaimPresent).toBeUndefined()
+    const door = await run({ step: 'mcp-payouts' })
+    expect(door.body).toMatchObject({ variantOutcome: 'unknown', variantChecker: 'lab', refused: { error: 'invalid_token' } })
+    expect(door.body.actClaimPresent).toBeUndefined()
+    expect(door.body.outcome).not.toContain('act.sub is missing')
+    expect(door.body.gatewayTrace[0].trace.decisions).toContainEqual(expect.objectContaining({ id: 'token.decode', outcome: 'fail' }))
+    const data = (await consoleData()).body
+    expect(data.trace.at(-1)).toMatchObject({ status: 'unclear', detail: { actClaimPresent: null, variantOutcome: 'unknown' } })
+    expect(data.hops.find((hop) => hop.id === 'mcp-payouts')).toMatchObject({ status: 'unclear' })
+    expect(data.trace.at(-1).reason).toContain('no missing-actor refusal was established')
+    expect(observation.at(-1)).toContain('result=unclear')
+    expect((await request(app).get('/api/run-observability')).body.rows.find((row) => row.layer === 'gateway')).toMatchObject({ outcome: 'info', detail: { check: 'token.decode', actClaimPresent: null } })
+    expect(observation.join('\n')).not.toContain('malformed-token')
+  })
+
+  it('does not turn an unreadable Real held-token pre-check into a definite refusal', () => {
+    const result = { ok: true, step: 'mcp-payouts', variant: 'skip-concierge', variantOutcome: 'unknown', variantChecker: 'lab', refused: { status: 401, error: 'invalid_token' }, traceNote: 'The lab could not decode this held token; nothing went to the gateway.' }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'r1', source: 'real', stepId: 'mcp-payouts', result }] })
+    expect(data.trace[0].status).toBe('unclear')
+    expect(data.trace[0].detail.note).not.toMatch(/claim check refused/)
+    expect(data.trace[0].detail.note).toMatch(/could not|no .*refusal/i)
+    expect(observeStep({ source: 'real', stepId: 'mcp-payouts', result })[0]).toMatchObject({ outcome: 'info', sub: 'unknown', actor: 'unknown' })
+  })
+
+  it('honors an explicit unknown variant verdict with a readable Real reply', () => {
+    const result = { ok: true, step: 'mcp-payouts', variant: 'skip-concierge', variantOutcome: 'unknown', status: 200, response: { jsonrpc: '2.0', result: {} }, gatewayTrace: [{ status: 200, trace: { source: 'real', response: { status: 200 } } }] }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'unknown', source: 'real', stepId: 'mcp-payouts', result }] })
+    expect(data.trace[0]).toMatchObject({ status: 'unclear', detail: { gatewayContacted: true, resultSource: 'gateway' } })
+    expect(observeStep({ source: 'real', stepId: 'mcp-payouts', result })[0].outcome).toBe('info')
   })
 
   it('replays only an exact reviewed recording and performs no Mock execution', async () => {
@@ -164,14 +209,15 @@ describe('Console data: current Mock run', () => {
     expect(serialized).not.toContain('https://auth.pingone.test')
   })
 
-  it('6: projects the omitted Mock actor fields as actually absent', async () => {
+  it('6: projects the accepted omitted-actor Mock variant, its actual fields and returned claims', async () => {
     await request(app).post('/api/console-data/run').send({ presetId: 'no-actor-token' })
     const data = (await consoleData()).body
     const guard = data.trace.at(-1)
     expect(guard.hopId).toBe('third-party-exchange')
-    expect(guard.status).toBe('unclear')
-    expect(guard.reason).toMatch(/no act claim|no agent identity/i)
-    expect(guard.detail.experiment).toMatchObject({ id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan', aud: 'meridian-concierge', scope: 'mp:concierge' } })
+    expect(guard).toMatchObject({ status: 'completed', reason: /accepted as expected.*token without act/i })
+    expect(guard.detail).toMatchObject({ variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false, variantClaims: { sub: 'jordan' } })
+    expect(guard.detail.variantClaims).not.toHaveProperty('act')
+    expect(guard.detail.experiment).toMatchObject({ id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: { sub: 'jordan' } })
     expect(guard.detail.request).not.toHaveProperty('actor_token')
     expect(guard.detail.request).not.toHaveProperty('actor_token_type')
     expect(guard.detail.request).toMatchObject({ subject_token: '<redacted>', audience: 'meridian-concierge' })
@@ -247,8 +293,21 @@ describe('Console data: current Mock run', () => {
     expect((await consoleData()).body.trace).toHaveLength(5)
   })
 
-  it('executes all six experiment presets and distinguishes actual refusals from accepted actor-less evidence', async () => {
-    const actions = (await consoleData()).body.promptCategories.find((category) => category.id === 'refusal-cases').prompts
+  it('rechecks the workspace boundary when a queued request actually executes', async () => {
+    // An already queued mode switch cannot be followed by a cancellable request:
+    // enqueue deliberately returns execution_cancelled for that ordering.
+    Object.assign(process.env, REAL_ENV, { DEMO_MODE: 'mock' })
+    const experiments = ['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door']
+    for (const presetId of experiments) {
+      const refused = await request(app).post('/api/console-data/run').set('x-workspace', 'other').send({ presetId })
+      expect(refused.body).toMatchObject({ status: 409, variant: presetId, variantOutcome: 'unknown', response: { error: 'experiment_workspace_unsupported' } })
+    }
+    expect((await request(app).get('/api/console-data').set('x-workspace', 'other')).body.trace).toEqual([])
+  })
+
+  it('executes all five refusal presets at their real refusal hop', async () => {
+    const actions = (await consoleData()).body.promptCategories.find((category) => category.id === 'refusal-cases').prompts.filter((action) => action.id !== 'no-actor-token')
+    expect(actions).toHaveLength(5)
     for (const action of actions) {
       await request(app).post('/api/flow/reset')
       const res = await request(app).post('/api/console-data/run').send({ presetId: action.id })
@@ -256,23 +315,23 @@ describe('Console data: current Mock run', () => {
       expect(res.body, action.id).toMatchObject({ presetId: action.id, step: action.run.step, pending: false })
       expect(res.body.executed, action.id).toContain(action.run.step)
       const data = (await consoleData()).body
-      if (action.id === 'skip-concierge') {
-        expect(res.body.executed.slice(-2)).toEqual(['exchange-payouts', 'mcp-payouts'])
-        expect(data.trace.at(-2).hopId).toBe('exchange-payouts')
-        expect(data.trace.at(-2).status).toBe('unclear')
-        expect(data.trace.at(-2).detail.experiment).toMatchObject({ id: 'skip-concierge', exchangeAccepted: true })
-        expect(data.trace.at(-2).detail.request).not.toHaveProperty('actor_token')
-        expect(data.trace.at(-1).detail).toMatchObject({ gatewayContacted: true, resultSource: 'gateway', refused: { status: 401, error: 'missing_act_sub' } })
-      }
-      expect(data.hops.find((hop) => hop.id === action.run.step), action.id).toMatchObject({ status: action.id === 'no-actor-token' ? 'unclear' : 'refused', reason: expect.stringMatching({
+      expect(data.hops.find((hop) => hop.id === action.run.step), action.id).toMatchObject({ status: 'refused', reason: expect.stringMatching({
         'unknown-iss': /authorization server refused/i,
-        'actor-token-type-access': /access_token is refused/,
-        'no-actor-token': /no agent identity.*sent to a door/i,
-        'skip-concierge': /act\.sub/,
-        'other-specialist-tool': /^The door refused the requested tool/,
-        'wrong-door': /^The door refused the token because its scope is not valid for this specialist door/,
+        'actor-token-type-access': /access_token is refused/i,
+        'skip-concierge': /^The Mock lab's own claim check refused.*act\.sub/,
+        'other-specialist-tool': /^The Mock lab's simulated local claim check refused.*tool_not_allowed/,
+        'wrong-door': /^The Mock lab's simulated local claim check refused.*insufficient_scope/,
       }[action.id]) })
     }
+  })
+
+  it('shows the redacted actor pair used by an unknown-issuer exchange', async () => {
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'unknown-iss' })
+    expect(res.status).toBe(200)
+    const entry = res.body.data.trace.at(-1)
+    expect(entry).toMatchObject({ hopId: 'third-party-exchange', status: 'refused', detail: { variant: 'unknown-iss', variantOutcome: 'refused' } })
+    expect(entry.detail.request).toMatchObject({ subject_token: '<redacted>', actor_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt' })
+    expect(JSON.stringify(entry)).not.toContain('unregistered-issuer.invalid')
   })
 
   it('restores working Mock third-party and payouts exchanges after a repeated sign-in', async () => {
@@ -325,6 +384,15 @@ describe('Console data: current Mock run', () => {
     expect(tokenTraces.at(-1).tokens[0]).toEqual({ ...res.body.data.tokens.find((token) => token.hopId === 'third-party-exchange'), id: tokenTraces.at(-1).tokens[0].id })
   })
 
+  it.each(['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'])('rejects %s in a non-default workspace before executing or recording a prerequisite', async (presetId) => {
+    const before = (await consoleData()).body
+    const res = await request(app).post('/api/console-data/run').set('x-workspace', 'other').send({ presetId })
+    expect(res.status).toBe(409)
+    expect(res.body).toMatchObject({ ok: false, status: 409, variant: presetId, variantOutcome: 'unknown', response: { error: 'experiment_workspace_unsupported' } })
+    expect((await request(app).get('/api/console-data').set('x-workspace', 'other')).body).toEqual({ ...before, workspaceId: 'other' })
+    expect(runLogWrite).toEqual([])
+  })
+
   it('refuses an unknown, foreign-mode, or malformed preset ID without executing anything', async () => {
     for (const body of [{}, { presetId: 'not-a-preset' }, { presetId: 'sign-in' }, { presetId: 'actor-token-type-access' }]) {
       const res = await request(app).post('/api/console-data/run').send(body)
@@ -345,6 +413,58 @@ describe('Console data: current Mock run', () => {
 })
 
 describe('Console data boundary cases', () => {
+  it('allow-lists returned experiment claims at the direct flow and Console evidence boundaries', async () => {
+    const { noActorEvidence } = await import('../src/flow/noActor.js')
+    const raw = `header.${Buffer.from(JSON.stringify({ sub: 'jordan', secret: 'must-not-cross', private_key: 'must-not-cross', act: { sub: null, jwk: 'must-not-cross' }, iss: 'https://issuer.example/private?token=must-not-cross' })).toString('base64url')}.signature`
+    expect(noActorEvidence(raw)).toEqual({ variantClaims: { sub: 'jordan', act: { sub: null }, iss: 'https://issuer.example/private' }, actClaimPresent: true })
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'third-party-exchange', n: 3, title: 'Exchange', actors: [] }], runs: [{ id: 'no-act', source: 'real', stepId: 'third-party-exchange', result: { ok: true, step: 'third-party-exchange', variant: 'no-actor-token', variantOutcome: 'accepted', ...noActorEvidence(raw), status: 200 } }] })
+    expect(JSON.stringify(data)).not.toContain('must-not-cross')
+    expect(data.trace[0].detail.variantClaims).toEqual({ sub: 'jordan', act: { sub: null }, iss: 'https://issuer.example/private' })
+  })
+
+  it('accepts an omitted actor but rejects a supplied actor without its JWT type in the Mock issuer', async () => {
+    const { createIssuer } = await import('../../stub-issuer/issuer.mjs')
+    const issuer = createIssuer()
+    expect(issuer.validateThirdPartyExchange({})).toBeNull()
+    expect(issuer.validateThirdPartyExchange({ actor_token: 'actor', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt' })).toBeNull()
+    expect(issuer.validateThirdPartyExchange({ actor_token: 'actor' })).toEqual({ status: 400, error: 'invalid_request', error_description: 'actor_token_type must be urn:ietf:params:oauth:token-type:jwt.' })
+  })
+
+  it('projects a Real gateway allowed variant with its bounded claims', () => {
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'allowed', source: 'real', stepId: 'mcp-payouts', result: { ok: true, step: 'mcp-payouts', variant: 'skip-concierge', variantOutcome: 'allowed', variantChecker: 'gateway', variantClaims: { sub: 'jordan', private_key: 'must-not-cross' }, status: 200, response: { result: {} }, gatewayTrace: [{ status: 200, trace: { source: 'real' } }] } }] })
+    expect(data.trace[0]).toMatchObject({ status: 'completed', detail: { variant: 'skip-concierge', variantOutcome: 'allowed', variantChecker: 'gateway', variantClaims: { sub: 'jordan' } } })
+    expect(JSON.stringify(data)).not.toContain('must-not-cross')
+  })
+
+  it('projects the actual Real fixed-refusal actor fields', () => {
+    for (const [refusal, actorFields] of [
+      ['no-actor-token', {}],
+      ['actor-token-type-access', { actor_token_type: 'urn:ietf:params:oauth:token-type:access_token', actor_token: '<redacted>' }],
+    ]) {
+      const data = buildConsoleData({
+        source: 'real', workspaceId: 'default', steps: [{ id: 'third-party-exchange', n: 3, title: 'Exchange', actors: [] }],
+        runs: [{ id: refusal, source: 'real', stepId: 'third-party-exchange', overrides: { refusal }, result: { ok: false, step: 'third-party-exchange', variant: refusal, variantOutcome: 'refused', refused: true, status: 400, response: { error: 'invalid_request' } } }],
+      })
+      expect(data.trace[0].status).toBe('refused')
+      expect(data.trace[0].detail.request).toMatchObject({
+        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<redacted>', ...actorFields,
+      })
+      expect(Object.hasOwn(data.trace[0].detail.request, 'actor_token_type')).toBe(refusal !== 'no-actor-token')
+      expect(Object.hasOwn(data.trace[0].detail.request, 'actor_token')).toBe(refusal !== 'no-actor-token')
+    }
+  })
+
+  it('keeps an unestablished Real exchange variant outcome unclear, not refused', () => {
+    const data = buildConsoleData({
+      source: 'real', workspaceId: 'default', steps: [{ id: 'third-party-exchange', n: 3, title: 'Exchange', actors: [] }],
+      runs: [{ id: 'unknown', source: 'real', stepId: 'third-party-exchange', overrides: { refusal: 'no-actor-token' }, result: { ok: false, step: 'third-party-exchange', variant: 'no-actor-token', variantOutcome: 'unknown', refused: false, status: 400, response: { error: 'invalid_client' } } }],
+    })
+    expect(data.trace[0].status).toBe('unclear')
+    expect(data.trace[0].reason).toBe('This experiment could not be tested from the current run state. No upstream permit or refusal was reported.')
+    expect(data.hops[0].status).toBe('unclear')
+    expect(data.trace[0].detail.response).toEqual({ status: 400 })
+  })
+
   it('bounds hostile values, handles malformed captures, and keeps nested sensitive keys redacted', () => {
     const data = buildConsoleData({
       source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }],
@@ -563,17 +683,21 @@ describe('Console data boundary cases', () => {
       exchangeCode: async () => ({ status: 200, json: { access_token: RAW } }),
       mintExternalTokens: async () => ({ subject: RAW, actor: RAW }),
       thirdPartyExchange: async () => ({ status: 200, json: { access_token: RAW } }),
-      specialistExchange: async (parameters) => { exchange = parameters; return { status: 200, json: { access_token: RAW } } },
+      specialistExchange: async (parameters) => { exchange = parameters; return { status: 200, json: { access_token: specialistToken } } },
     }, netguard: {} })
     await realFlow.runStep('sign-in')
     await realFlow.signInSubmit({ username: 'stub', password: 'stub' })
     await realFlow.runStep('external-agent')
+    await realFlow.runStep('third-party-exchange')
     await realFlow.runStep('exchange-payouts')
     expect(exchange.actorToken).toBe(RAW)
     await realFlow.runStep('sign-in')
     await realFlow.signInSubmit({ username: 'stub', password: 'stub' })
-    expect((await realFlow.runStep('exchange-payouts')).response.error).toBe('stale_run')
-    expect((await realFlow.runStep('mcp-payouts')).response.error).toBe('stale_run')
+    await realFlow.runStep('external-agent')
+    await realFlow.runStep('third-party-exchange')
+    // Main's ordinary downstream chain remains valid; Console owns evidence grouping.
+    expect((await realFlow.runStep('exchange-payouts')).status).toBe(200)
+    expect((await realFlow.runStep('mcp-payouts')).result.status).toBe(200)
     await realFlow.runStep('external-agent')
     const renewed = await realFlow.runStep('exchange-payouts')
     expect(renewed.status).toBe(200)
@@ -680,7 +804,7 @@ describe('Console data boundary cases', () => {
     const steps = runs.map((run, n) => ({ id: run.stepId, n: n + 1, title: run.stepId, actors: [] }))
     const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps, runs })
     expect(data.trace.map((entry) => entry.detail.request)).toEqual([
-      { method: 'GET', purpose: 'pi.flow sign-in' },
+      { method: 'POST', purpose: 'pi.flow interaction; authorization-code exchange not reached', redacted: true },
       { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' },
       { method: 'POST', grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token_type: 'urn:ietf:params:oauth:token-type:jwt', subject_token: '<redacted>', actor_token_type: 'urn:ietf:params:oauth:token-type:jwt', actor_token: '<redacted>', scope: 'mp:concierge' },
       { method: 'LOCAL', purpose: 'Deterministic concierge routing', intent: 'Show my recent payouts' },
@@ -765,9 +889,31 @@ describe('Real exchange request evidence', () => {
 })
 
 function actorTokenPrivate(hasActor) { return hasActor ? 'external-actor-private' : 'external-subject-private' }
+const specialistToken = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ sub: 'user-7', scope: 'mp:payouts', aud: 'meridian-payouts-rs', client_id: 'meridian-payouts', act: { sub: 'agent' } })).toString('base64url')}.signature`
 
 describe('Real flow renewals with a fully stubbed PingOne client', () => {
-  it('does not reuse prior-run descendants after a second completed sign-in', async () => {
+  it('reports an unreadable Real held token as unclear rather than a missing-actor refusal', async () => {
+    const { createRealFlow } = await import('../src/flow/realFlow.js')
+    const realFlow = createRealFlow({ pingone: {
+      async openFlow() { return { status: 200, flow: { id: 'flow-stub', status: 'USERNAME_PASSWORD_REQUIRED' } } },
+      async submitFlow() { return { status: 200, flow: { id: 'flow-stub', status: 'COMPLETED' } } },
+      async resumeFlow() { return { status: 200, code: 'test-code' } },
+      async exchangeCode() { return { status: 200, json: { access_token: RAW } } },
+      async specialistExchange() { return { status: 200, json: { access_token: 'malformed-token' } } },
+    }, netguard: {} })
+    await realFlow.runStep('sign-in')
+    await realFlow.signInSubmit({ username: 'stub', password: 'stub' })
+    expect((await realFlow.runStep('exchange-payouts', { refusal: 'skip-concierge' })).actClaimPresent).toBeUndefined()
+    const door = await realFlow.runStep('mcp-payouts')
+    expect(door).toMatchObject({ variantOutcome: 'unknown', variantChecker: 'lab', refused: { error: 'invalid_token' } })
+    expect(door.outcome).not.toContain('act.sub is missing')
+    expect(door.outcome).toContain('no missing-actor refusal was established')
+    expect(observeStep({ source: 'real', stepId: 'mcp-payouts', result: door })[0]).toMatchObject({ outcome: 'info', sub: 'unknown', actor: 'unknown' })
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'r1', source: 'real', stepId: 'mcp-payouts', result: door }] })
+    expect(data.trace[0]).toMatchObject({ status: 'unclear', reason: expect.stringMatching(/could not decode/) })
+  })
+
+  it('retains main’s normal downstream tokens after a second completed sign-in', async () => {
     const { createRealFlow } = await import('../src/flow/realFlow.js')
     const calls = []
     let tokenCount = 0
@@ -782,7 +928,7 @@ describe('Real flow renewals with a fully stubbed PingOne client', () => {
         if (calls.filter((call) => call === 'third-party').length === 2) return { status: 401, json: { error: 'invalid_subject', error_description: 'Stub refused a replacement generation.' } }
         return { status: 200, json: { access_token: `concierge-${++tokenCount}` } }
       },
-      async specialistExchange() { calls.push('payouts'); return { status: 200, json: { access_token: `payouts-${++tokenCount}` } } },
+      async specialistExchange() { calls.push('payouts'); return { status: 200, json: { access_token: specialistToken } } },
     }
     let liveFetches = 0
     const realFlow = createRealFlow({ pingone, netguard: { fetchImpl: async () => { liveFetches++; throw new Error('not allowed in the stubbed test') } } })
@@ -790,14 +936,14 @@ describe('Real flow renewals with a fully stubbed PingOne client', () => {
       expect((await realFlow.runStep('sign-in')).piFlow.id).toBe('flow-stub')
       expect((await realFlow.signInSubmit({ username: 'test', password: 'test' })).ok).toBe(true)
     }
-    const stale = await realFlow.runStep('exchange-payouts')
-    expect(stale.response.error).toBe('stale_run')
-    expect((await realFlow.runStep('mcp-payouts')).response.error).toBe('stale_run')
+    const ordinary = await realFlow.runStep('exchange-payouts')
+    expect(ordinary.status).toBe(200)
+    expect((await realFlow.runStep('mcp-payouts')).result.status).toBe(200)
     await realFlow.runStep('external-agent')
     await realFlow.runStep('third-party-exchange')
     expect((await realFlow.runStep('concierge-decides')).ok).toBe(true)
     expect((await realFlow.runStep('exchange-payouts')).status).toBe(200)
-    expect(calls.filter((call) => typeof call === 'string')).toEqual(['sign-in', 'sign-in', 'external', 'third-party', 'payouts'])
+    expect(calls.filter((call) => typeof call === 'string')).toEqual(['sign-in', 'sign-in', 'payouts', 'external', 'third-party', 'payouts'])
     expect(calls.filter((call) => Array.isArray(call))).toHaveLength(2)
 
     // Replacing external tokens without a new sign-in invalidates the descendant
@@ -873,6 +1019,15 @@ describe('Console run mode and Real generation coverage', () => {
     }
     expect((await run({ step: 'third-party-exchange' })).body.status).toBe(200)
     expect((await run({ step: 'exchange-payouts' })).body.status).toBe(200)
+  })
+
+  it('restores the trusted pair when ordinary minting follows an armed unknown issuer', async () => {
+    await run({ step: 'sign-in' })
+    await run({ step: 'external-agent', overrides: { refusal: 'unknown-iss' } })
+    await request(app).post('/api/flow/external-tokens')
+    const exchange = await run({ step: 'third-party-exchange' })
+    expect(exchange.body).toMatchObject({ status: 200, response: { access_token: expect.any(String) } })
+    expect(exchange.body.variant).toBeUndefined()
   })
 
   it('11: revokes a prior sign-in journal credential on a full mode round trip', async () => {
@@ -1097,10 +1252,11 @@ describe('Console data: same adapter over stubbed Real steps', () => {
   function fakeReal() {
     const captured = []
     const results = []
-    return {
+    const realFlow = {
       captured,
       results,
-      reset() { captured.length = 0; results.length = 0 },
+      skipConciergeArmed: false,
+      reset() { captured.length = 0; results.length = 0; this.skipConciergeArmed = false },
       async signInSubmit() {
         captured.push({ hop: 1, label: 'Sign in', raw: RAW, decoded: { sub: 'user-7' }, changed: [] })
         return { ok: true, status: 200, response: { access_token: RAW, token_type: 'Bearer' } }
@@ -1110,24 +1266,57 @@ describe('Console data: same adapter over stubbed Real steps', () => {
           results.push(step)
           return { ok: true, step, piFlow: { id: 'flow-stub', status: 'USERNAME_PASSWORD_REQUIRED' } }
         }
-        const result = {
+        const refusals = {
+          'person-token': { status: 401, error: 'missing_act_sub', reason: 'Privilege requires act.sub on this door; a person token cannot be used.' },
+          'other-tool': { status: 403, error: 'tool_not_allowed', reason: "The policy lists only this specialist's tools, and take_guest_payment is not one." },
+          'wrong-door': { status: 403, error: 'insufficient_scope', reason: 'The token is not scoped for this specialist door (aud meridian-payouts-rs).' },
+        }
+        if (step === 'exchange-payouts' && overrides.refusal === 'skip-concierge') realFlow.skipConciergeArmed = true
+        const skipConciergeDoor = step === 'mcp-payouts' && realFlow.skipConciergeArmed
+        if (skipConciergeDoor) realFlow.skipConciergeArmed = false
+        const result = step === 'exchange-payouts' && overrides.refusal === 'skip-concierge'
+          ? { ok: true, step, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', actorTokenPresent: false, variantClaims: { sub: 'user-7' }, actClaimPresent: false, outcome: 'PingOne accepted the actor-less exchange as expected.', response: { access_token: RAW } }
+          : skipConciergeDoor
+            ? { ok: true, step, variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantClaims: { sub: 'user-7' }, actClaimPresent: false, refused: refusals['person-token'], traceNote: 'The lab refused this actor-less token before the gateway.' }
+          : {
           'external-agent': { ok: true, step, external: { subject: RAW, actor: RAW }, response: { note: 'stubbed upstream' } },
           'third-party-exchange': { ok: true, step, status: 200, request: { headers: { Authorization: `Basic ${RAW}` } }, response: { access_token: RAW } },
           'concierge-decides': { ok: true, step, decision: { matched: true, specialist: 'meridian-payouts', tool: 'query_account_payouts' } },
           'exchange-payouts': { ok: true, step, status: 200, response: { access_token: RAW } },
           'mcp-payouts': { ok: true, step, status: 200, response: { jsonrpc: '2.0', result: { content: [] } }, gatewayTrace: [{ status: 200, trace: { source: 'real' } }] },
         }[step] ?? { ok: false, step, status: 404, error: 'unknown_step' }
-        const refusals = {
-          'actor-less': { status: 401, error: 'missing_act_sub', reason: "The lab's own claim check requires act.sub; the actor-less experiment token does not carry it." },
-          'other-tool': { status: 403, error: 'tool_not_allowed', reason: "The policy lists only this specialist's tools, and take_guest_payment is not one." },
-          'wrong-door': { status: 403, error: 'insufficient_scope', reason: 'The token is not scoped for this specialist door (aud meridian-payouts-rs).' },
-        }
-        const refusal = step === 'mcp-payouts' && (overrides.refusal === 'skip-concierge' ? refusals['actor-less'] : overrides.body?.tool === 'take_guest_payment' ? refusals['other-tool'] : overrides.body?.door === 'meridian-payments' ? refusals['wrong-door'] : null)
+        if (step === 'external-agent' && overrides.refusal === 'unknown-iss') return { ok: true, step, response: { note: 'separate untrusted pair' } }
+        if (step === 'third-party-exchange' && overrides.refusal === 'unknown-iss') return { ok: true, step, status: 400, variant: 'unknown-iss', variantOutcome: 'refused', refused: true, response: { error: 'invalid_request' } }
+        const refusal = step === 'mcp-payouts' && (overrides.body?.token === '{token:person}' ? refusals['person-token'] : overrides.body?.tool === 'take_guest_payment' ? refusals['other-tool'] : overrides.body?.door === 'meridian-payments' ? refusals['wrong-door'] : null)
         results.push(step)
         return refusal ? { ok: true, step, refused: refusal, traceNote: 'Stubbed Real local claim pre-check; no gateway call.' } : result
       },
     }
+    return realFlow
   }
+
+  it('invalidates shared Real credentials and workspace evidence on a non-default workspace Reset', async () => {
+    const realFlow = fakeReal()
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    await request(app).post('/api/flow/run').set('x-workspace', 'other').send({ step: 'sign-in' })
+    await request(app).post('/api/flow/sign-in-submit').set('x-workspace', 'other').send({ username: 'u', password: 'p' })
+    expect((await request(app).get('/api/flow/captured')).body.tokens).toHaveLength(1)
+    expect((await request(app).get('/api/console-data').set('x-workspace', 'other')).body.trace).toHaveLength(1)
+    expect((await request(app).post('/api/flow/reset').set('x-workspace', 'other')).status).toBe(200)
+    expect((await request(app).get('/api/flow/captured')).body.tokens).toEqual([])
+    expect((await request(app).get('/api/console-data').set('x-workspace', 'other')).body).toMatchObject({ tokens: [], trace: [] })
+    expect((await request(app).post('/api/console-data/run').set('x-workspace', 'other').send({ presetId: 'recent-payouts' })).status).toBe(202)
+  })
+
+  it('keeps a failed terminal authorization-code exchange distinct from opening pi.flow', async () => {
+    const realFlow = fakeReal()
+    realFlow.signInSubmit = async () => ({ ok: false, status: 400, response: { error: 'invalid_grant' } })
+    app = createApp({ realFlow, runLogWrite: () => {}, runObsReaders: [] })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'u', password: 'p' })
+    const entry = (await consoleData()).body.trace[0]
+    expect(entry.detail.request).toEqual({ method: 'POST', grant_type: 'authorization_code', flow: 'pi.flow', redacted: true })
+    expect(entry.status).toBe('refused')
+  })
 
   it('moves a Real sign-in from waiting for pi.flow input to completion', async () => {
     const realFlow = fakeReal()

@@ -37,7 +37,7 @@ function claimValue(key, value) {
   if (key === 'act' && value && typeof value === 'object' && !Array.isArray(value)) {
     const actor = {}
     for (const name of ['sub', 'client_id']) {
-      const item = claimString(value[name])
+      const item = name === 'sub' && value.sub === null ? null : claimString(value[name])
       if (item !== undefined) actor[name] = item
     }
     return Object.keys(actor).length ? actor : undefined
@@ -52,15 +52,20 @@ function tokenHopId(label) {
   return null
 }
 
+function safeClaims(decoded) {
+  const claims = {}
+  for (const [key, value] of Object.entries(decoded ?? {}).slice(0, 20)) {
+    if (claimKey.test(key)) {
+      const safe = claimValue(key, value)
+      if (safe !== undefined) claims[key] = safe
+    }
+  }
+  return claims
+}
+
 export function consoleTokens(captured, source) {
   return (Array.isArray(captured) ? captured : []).slice(0, 20).map((token, index) => {
-    const claims = {}
-    for (const [key, value] of Object.entries(token?.decoded ?? {})) {
-      if (claimKey.test(key)) {
-        const safe = claimValue(key, value)
-        if (safe !== undefined) claims[key] = safe
-      }
-    }
+    const claims = safeClaims(token?.decoded)
     return {
       id: `captured-${index + 1}`,
       hopId: tokenHopId(token?.label),
@@ -91,7 +96,6 @@ const REASONS = {
   unknown_issuer: 'Unknown issuer: no trusted-issuer row is registered for this token.',
   invalid_grant: 'The authorization server refused this exchange; the issuer, grant or subject token was not accepted.',
   invalid_actor_token_type: 'The actor_token_type access_token is refused; a third-party actor token must be JWT.',
-  invalid_request: 'The token exchange request is not valid for this hop.',
   stale_run: 'A new sign-in started. Repeat the previous hops before using its downstream tokens.',
   no_person_token: 'Sign in first; this hop has no valid person token for the current run.',
   no_payouts_token: 'Exchange for payouts first; this hop has no valid specialist token for the current run.',
@@ -110,6 +114,8 @@ function refusalReason(result) {
     if (result.step === 'third-party-exchange' && (result.variant === 'actor-token-type-access' || /must be .*jwt|access_token is refused/i.test(result.response.error_description))) return REASONS.invalid_actor_token_type
     if (result.step === 'third-party-exchange' && result.variant === 'unknown-iss') return 'The authorization server refused this exchange: its issuer is not registered as a trusted issuer.'
     if (result.response.error_description.includes('actor_token is required')) return 'The actor_token is required for a third-party exchange.'
+    if (result.response.error_description.includes('Trusted Issuer')) return REASONS.unknown_issuer
+    if (result.variant === 'unknown-iss') return REASONS.invalid_grant
   }
   if (typeof code === 'string' && REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]) return REASONS[result?.refused && result.gatewayTrace?.length ? `door_${code}` : code]
   if (result?.step === 'sign-in') return `Sign-in was refused (HTTP ${Number.isInteger(result.status) ? result.status : 'unknown'}).`
@@ -125,7 +131,13 @@ const acceptedExperiment = (result) => ['no-actor-token', 'skip-concierge'].incl
   && result.variantOutcome === 'accepted' && Number.isInteger(result.status) && result.status >= 200 && result.status < 300
 export function consoleOutcome(result) {
   if (result?.piFlow || result?.needsMore) return 'awaiting-input'
-  if (acceptedExperiment(result)) return 'unclear'
+  if (acceptedExperiment(result)) return 'completed'
+  // A named Real variant can be answered with an OAuth/server failure that the
+  // upstream adapter explicitly could not establish as a refusal. Never replace
+  // that measured outcome with a generic HTTP status inference.
+  // The local-backend variant reply explicitly could not test the live door.
+  if (result?.step === 'mcp-payouts' && result.variantOutcome === 'unknown') return 'unclear'
+  if (['third-party-exchange', 'exchange-payouts'].includes(result?.step) && result.variantOutcome === 'unknown') return 'unclear'
   // Mode changes deliberately null the credential while retaining this reply.
   // Without its token, the old sign-in is not a valid current generation.
   if (result?.step === 'sign-in' && result.ok === true && result.status === 200 && !result.response?.access_token) return 'unclear'
@@ -154,20 +166,28 @@ export function consoleReason(result) {
   if (result?.response?.error === 'experiment_workspace_unsupported') return EXPERIMENT_UNKNOWN
   if (result?.response?.error === 'superseded_experiment') return 'Another exchange or Start over replaced this experiment; this result is not current run evidence. No permit or refusal was established.'
   if (result?.step === 'mcp-payouts' && result?.variant === 'skip-concierge' && result?.variantOutcome === 'unknown' && result?.result && !result.gatewayTrace?.length && !result.refused) return `The local backend returned ${Array.isArray(result.result.payouts) ? result.result.payouts.length : 0} result rows for the actor-less token. Nothing was sent to a door, so no Privilege permit or refusal was established.`
+  if (result?.step === 'mcp-payouts' && result?.variantOutcome === 'unknown' && result?.variantChecker === 'lab') return boundedText(result.outcome)
+  if (['third-party-exchange', 'exchange-payouts'].includes(result?.step) && result.variantOutcome === 'unknown' && typeof result.outcome === 'string' && /could not test/i.test(result.outcome)) return boundedText(result.outcome)
   if (result?.variantOutcome === 'unknown') return 'This experiment could not be tested from the current run state. No upstream permit or refusal was reported.'
   if (outcome === 'refused') {
     if (isLocalGuard(result)) return LOCAL_GUARD
     const exchange = result?.step === 'mcp-payouts' && result.gatewayTrace?.[0]
     if (exchange?.trace?.source === 'real') return exchange.status === 200 ? 'The door returned an error for this tool call.' : 'The door refused this tool call.'
+    if (result?.step === 'mcp-payouts' && result.variantOutcome === 'refused') return boundedText(result.outcome ?? refusalReason(result))
+    if (result?.step === 'mcp-payouts' && result.variantChecker === 'lab' && typeof result.outcome === 'string') return boundedText(result.outcome)
     return refusalReason(result)
   }
+  if (outcome === 'completed' && typeof result?.outcome === 'string') return boundedText(result.outcome)
   if (outcome === 'unclear') {
+    if (result?.step === 'mcp-payouts' && result.variantOutcome === 'unknown' && result.variantChecker === 'lab' && typeof result.outcome === 'string') return boundedText(result.outcome)
+    if (result?.step === 'mcp-payouts' && result.variantOutcome === 'unknown' && !result.gatewayTrace) return 'The lab answered from its local backends; nothing was sent to the gateway, so the skip-concierge door result is unclear.'
+    if (['third-party-exchange', 'exchange-payouts'].includes(result?.step) && result.variantOutcome === 'unknown') return 'Could not establish whether this exchange was refused; no acceptance or refusal was reported.'
     if (result?.gatewayTrace?.[0] && (result.gatewayTrace[0].trace?.response === null || typeof result.gatewayTrace[0].status !== 'number')) return 'The call to the door did not complete, so there is no reply to show.'
     if (upstreamFailure(result.status) || upstreamFailure(result.gatewayTrace?.[0]?.status)) {
       if (result?.step === 'mcp-payouts') return `The door was unavailable or busy (HTTP ${Number.isInteger(result.gatewayTrace?.[0]?.status) ? result.gatewayTrace[0].status : result.status}). No permit or refusal was reported.`
       return `${result?.step === 'sign-in' ? 'Sign-in' : 'The upstream token exchange'} failed (HTTP ${Number.isInteger(result.status) ? result.status : 'unknown'}); this was not a reported refusal.`
     }
-    if (result?.step === 'mcp-payouts' && Number.isInteger(result.gatewayTrace?.[0]?.status)) return `The door returned HTTP ${result.gatewayTrace[0].status}; no permit or refusal was reported.`
+    if (result?.step === 'mcp-payouts' && Number.isInteger(result.gatewayTrace?.[0]?.status)) return boundedText(result.variantOutcome === 'unknown' && typeof result.outcome === 'string' ? result.outcome : `The door returned HTTP ${result.gatewayTrace[0].status}; no permit or refusal was reported.`)
     if (result?.step === 'mcp-payouts') return 'The door reply was not a readable, successful JSON-RPC tool result.'
   }
   return null
@@ -198,6 +218,17 @@ function safeTrace(exchange) {
 export function consoleDetail(result) {
   const detail = {}
   if (Number.isInteger(result?.status)) detail.status = result.status
+  if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'].includes(result?.variant) && ['accepted', 'allowed', 'refused', 'unknown'].includes(result.variantOutcome)) {
+    // Returned experiment claims are evidence, not a capture of the normal
+    // chain. Reuse the token allow-list and never project the raw response.
+    detail.variant = result.variant
+    detail.variantOutcome = result.variantOutcome
+    if (['lab', 'gateway'].includes(result.variantChecker)) detail.variantChecker = result.variantChecker
+    if (['claim', 'policy'].includes(result.variantCheck)) detail.variantCheck = result.variantCheck
+    detail.actClaimPresent = typeof result.actClaimPresent === 'boolean' ? result.actClaimPresent : null
+    if (result.variantClaims && typeof result.variantClaims === 'object' && !Array.isArray(result.variantClaims)) detail.variantClaims = safeClaims(result.variantClaims)
+    if (typeof result.outcome === 'string') detail.note = boundedText(result.outcome)
+  }
   if (result?.decision) detail.decision = {
     matched: result.decision.matched === true,
     specialist: ['meridian-payouts', 'meridian-payments'].includes(result.decision.specialist) ? result.decision.specialist : null,
@@ -225,7 +256,8 @@ export function consoleDetail(result) {
     const exchange = Array.isArray(result.gatewayTrace) ? result.gatewayTrace[0] : null
     detail.gatewayContacted = Boolean(exchange && typeof exchange.status === 'number' && exchange.trace?.response !== null)
     detail.resultSource = detail.gatewayContacted ? 'gateway' : result.refused ? 'lab-pre-check' : isLocalGuard(result) ? 'lab-guard' : exchange ? 'door-unreachable' : result.result ? 'local-backends' : 'lab-guard'
-    if (!detail.gatewayContacted) detail.note = { 'lab-pre-check': LOCAL_PRECHECK, 'lab-guard': LOCAL_GUARD, 'door-unreachable': REASONS.door_unreachable, 'local-backends': LOCAL_BACKENDS }[detail.resultSource]
+    if (!detail.gatewayContacted && detail.resultSource === 'lab-pre-check' && result.variantOutcome === 'unknown') detail.note = boundedText(result.outcome ?? result.traceNote) ?? 'The lab could not evaluate its local check; nothing was sent to the gateway.'
+    else if (!detail.gatewayContacted) detail.note = { 'lab-pre-check': LOCAL_PRECHECK, 'lab-guard': LOCAL_GUARD, 'door-unreachable': REASONS.door_unreachable, 'local-backends': LOCAL_BACKENDS }[detail.resultSource]
   }
   return detail
 }
@@ -258,17 +290,25 @@ function safeArguments(value, tool) {
 function consoleRequest(stepId, source, result, overrides = {}) {
   if (stepId === 'sign-in') return source === 'mock'
     ? { method: 'POST', grant_type: 'password', redacted: true }
-    : { method: 'GET', purpose: 'pi.flow sign-in' }
+    : result.piFlow
+      ? { method: 'GET', purpose: 'Open pi.flow sign-in' }
+      : Object.hasOwn(result, 'response') && result.step !== 'sign-in'
+        // The terminal signInSubmit route owns the code exchange. Its reply
+        // has no runStep tag, whether exchangeCode accepted or refused it.
+        ? { method: 'POST', grant_type: 'authorization_code', flow: 'pi.flow', redacted: true }
+        : { method: 'POST', purpose: 'pi.flow interaction; authorization-code exchange not reached', redacted: true }
   if (stepId === 'external-agent') return { method: 'LOCAL', purpose: 'Platform-signed external agent tokens' }
   if (stepId === 'third-party-exchange') {
     const request = exchangeShape(false, source)
-    const body = overrides.refusal === 'no-actor-token' ? {} : overrides.request?.body ?? result.request?.body
-    if (overrides.refusal === 'no-actor-token' || result.variant === 'no-actor-token') {
-      delete request.actor_token_type
+    // Named variants are built server-side; project their actual actor fields,
+    // never the browser body's placeholders or a token value.
+    if (result.variant === 'no-actor-token' || (source === 'real' && overrides.refusal === 'no-actor-token')) {
       delete request.actor_token
-    }
-    if (overrides.refusal === 'actor-token-type-access' || result.variant === 'actor-token-type-access') request.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
-    if (body) {
+      delete request.actor_token_type
+    } else if (result.variant === 'actor-token-type-access' || (source === 'real' && overrides.refusal === 'actor-token-type-access')) {
+      request.actor_token_type = 'urn:ietf:params:oauth:token-type:access_token'
+    } else if (overrides.request?.body) {
+      const body = overrides.request.body
       const tokenTypes = ['urn:ietf:params:oauth:token-type:access_token', 'urn:ietf:params:oauth:token-type:jwt']
       if (tokenTypes.includes(body.subject_token_type)) request.subject_token_type = body.subject_token_type
       if (Object.hasOwn(body, 'subject_token')) request.subject_token = typeof body.subject_token === 'string' ? '<redacted>' : null

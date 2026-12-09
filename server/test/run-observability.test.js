@@ -160,6 +160,13 @@ function recordRealRun() {
 }
 
 describe('Real variant replies in run observability', () => {
+  it('does not inherit the newest sign-in identity when the sent token is unreadable', () => {
+    const [event] = observeStep({ source: 'real', stepId: 'mcp-payouts', result: { sentToken: 'unreadable', refused: { status: 401 }, traceNote: 'The lab claim check could not decode this token.' }, who: { sub: 'new-person', actor: 'new-actor' } })
+    expect(event).toMatchObject({ sub: 'unknown', actor: 'unknown', outcome: 'refused' })
+    expect(event.actor).toBe('unknown')
+    expect(JSON.stringify(event)).not.toMatch(/new-(?:person|actor)/)
+  })
+
   it.each([
     ['accepted', 'allowed', 200],
     ['refused', 'refused', 400],
@@ -263,12 +270,36 @@ describe('Real variant replies in run observability', () => {
     }
   }
 
+  it.each([
+    ['malformed', 'malformed-token', null],
+    ['absent', undefined, null],
+    ['null actor subject', `stub.${Buffer.from(JSON.stringify({ sub: 'new-person', act: { sub: null } })).toString('base64url')}.signature`, true],
+  ])('keeps Real held-token %s evidence without inheriting stale identity', (_name, accessToken, actClaimPresent) => {
+    const [event] = observeStep({ source: 'real', stepId: 'exchange-payouts', result: { ok: true, status: 200, variant: 'skip-concierge', variantOutcome: 'accepted', response: { access_token: accessToken } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ sub: accessToken && actClaimPresent ? 'new-person' : 'unknown', actor: 'unknown', detail: { actClaimPresent } })
+    expect(event.line).toContain(`act=${actClaimPresent ? 'present' : 'unknown'}`)
+    expect(JSON.stringify(event)).not.toMatch(/previous-(?:subject|actor)/)
+  })
+
+  it('uses unfiltered act presence when the display allow-list omits the actor object', () => {
+    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: true, variantClaims: { sub: 'new-person' }, response: {} }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ detail: { actClaimPresent: true } })
+    expect(event.line).toContain('act=present')
+    expect(event.message).toContain('unexpectedly contains act')
+  })
+
   it('uses the supplied Mock claim evidence when the raw experiment token is redacted', () => {
     const [event] = observeStep({ source: 'mock', stepId: 'third-party-exchange', result: { ok: true, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', variantClaims: { sub: 'new-person', aud: 'meridian-concierge' }, actClaimPresent: false, response: { access_token: undefined } }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
     expect(event).toMatchObject({ actor: 'unknown', sub: 'new-person', outcome: 'allowed', detail: { actClaimPresent: false, user: 'new-person' } })
     expect(event.message).toMatch(/accepted as expected/)
     expect(event.line).toContain('act=absent')
     expect(event.detail).not.toHaveProperty('agent')
+    expect(JSON.stringify(event)).not.toContain('previous-actor')
+  })
+
+  it('keeps the held Mock token subject on its refused one-shot door row', () => {
+    const [event] = observeStep({ source: 'mock', stepId: 'mcp-payouts', result: { variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantClaims: { sub: 'actor-less-person' }, refused: { status: 401, error: 'missing_act_sub' }, gatewayTrace: [{ trace: { decisions: [{ id: 'act.sub', outcome: 'fail' }] } }] }, who: { sub: 'previous-subject', actor: 'previous-actor' } })
+    expect(event).toMatchObject({ layer: 'gateway', outcome: 'refused', sub: 'actor-less-person', actor: 'unknown' })
     expect(JSON.stringify(event)).not.toContain('previous-actor')
   })
 

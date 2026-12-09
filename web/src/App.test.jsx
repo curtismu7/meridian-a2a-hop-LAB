@@ -238,6 +238,32 @@ describe('App', () => {
     expect(screen.getByTestId('result-concierge-decides')).toHaveTextContent('meridian-payouts')
   })
 
+  it('keeps variant attribution, outcome and allow-listed claims when Console restores classic Details', async () => {
+    const step = { id: 'mcp-payouts', n: 6, title: 'Door', actors: [], blurb: 'Door', refusals: [], request: { method: 'POST', url: '/local', body: {} } }
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops: [{ ...step, status: 'refused' }], trace: [{ id: 'variant', hopId: step.id, status: 'refused', detail: { variant: 'skip-concierge', variantOutcome: 'refused', variantChecker: 'lab', variantCheck: 'claim', variantClaims: { sub: 'jordan' }, actClaimPresent: false, refused: { status: 401, error: 'missing_act_sub' }, note: "The Mock lab's own claim check refused the actor-less token: act.sub is missing." } }] } })
+    render(<App />)
+    activeClick('nav-steps')
+    expect(await screen.findByTestId('variant-outcome-mcp-payouts')).toHaveTextContent("Refused by the Mock lab's own claim check (simulation)")
+    expect(screen.getByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('act.sub is missing')
+    expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('missing_act_sub')
+    expect(JSON.stringify(api.consoleData.mock.calls.at(-1)[0] ?? {})).not.toContain('private_key')
+  })
+
+  it('shows the returned claims on a Real gateway-allowed held-token door result', async () => {
+    const step = { id: 'mcp-payouts', n: 6, title: 'Door', actors: [], blurb: 'Door', refusals: [], request: { method: 'POST', url: '/local', body: {} } }
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.info.mockResolvedValue({ status: 200, body: { source: 'real', mode: 'real', realAvailable: true } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, source: 'real', hops: [{ ...step, status: 'completed' }], trace: [{ id: 'allowed', hopId: step.id, status: 'completed', detail: { variant: 'skip-concierge', variantOutcome: 'allowed', variantChecker: 'gateway', variantClaims: { sub: 'jordan' }, actClaimPresent: false, response: { status: 200 }, result: { status: 200, rows: 1 } } }] } })
+    render(<App />)
+    activeClick('nav-steps')
+    expect(await screen.findByTestId('variant-outcome-mcp-payouts')).toHaveTextContent('Allowed by the Privilege gateway')
+    expect(screen.getByTestId('result-mcp-payouts')).not.toHaveTextContent('payouts')
+    expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('jordan')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId('result-mcp-payouts')).toHaveTextContent('jordan')
+  })
+
   it('applies a Real journal restored before both initial info and the catalog arrive', async () => {
     const step = { id: 'external-agent', n: 2, title: 'External agent arrives', actors: [], blurb: 'External agent', refusals: [], request: { method: 'GET', url: '/local' } }
     let infoReply

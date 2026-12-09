@@ -178,7 +178,11 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   })
 
   app.post('/api/flow/reset', async (req, res) => {
-    if (req.workspaceId === DEFAULT_WORKSPACE) {
+    // Mock keeps the main experiment boundary: another workspace cannot clear
+    // the default one's held state. Real execution shares its engine in every
+    // workspace, so any workspace's explicit Reset discards that engine and
+    // the journals containing its now-unusable credentials.
+    if (mode() === 'real' || req.workspaceId === DEFAULT_WORKSPACE) {
       engineGeneration += 1
       await enqueue(() => {
         flow.reset()
@@ -211,10 +215,13 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     const before = new Set(source === 'real' ? realFlow.captured : flow.captured)
     const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides, { id: workspaceId })
     if (!current()) return { cancelled: true }
-    const entry = step === 'sign-in' ? recordSignIn({ source, result, workspaceId, before })
-      : runLog.recordStep({ source, stepId: step, result, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+    // sentToken is only for observeStep's identity boundary. The journal and
+    // every HTTP response get the same result without this raw bearer token.
+    const { sentToken, ...publicResult } = result
+    const entry = step === 'sign-in' ? recordSignIn({ source, result: publicResult, workspaceId, before })
+      : runLog.recordStep({ source, stepId: step, result: publicResult, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
-    return { ...result, entry }
+    return { ...publicResult, entry }
   }
 
   app.post('/api/flow/run', async (req, res) => {
@@ -275,12 +282,17 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   app.post('/api/recordings/capture', (req, res) => recordingCapture.route(req, res))
 
   app.post('/api/console-data/run', async (req, res) => {
+    const useCase = req.body?.presetId
+    const step = ['unknown-iss', 'actor-token-type-access', 'no-actor-token'].includes(useCase) ? 'third-party-exchange' : 'mcp-payouts'
+    // A queued mode switch may change Mock/Real, so this boundary is checked
+    // inside the exclusive callback before any prerequisite mutates the engine.
     // A single shared engine is mutated by only one operation at a time. Reset
     // increments the generation, cancelling queued work and suppressing late I/O.
-    const execution = await enqueue(async (current) => {
+    let execution
+    try {
+      execution = await enqueue(async (current) => {
       // The preset, engine and journal all stay in one mode for this whole action.
       const source = mode()
-      const useCase = req.body?.presetId
       const recorded = source === 'mock' ? replay.find(useCase, {}) : null
       const executionRuns = []
       const result = await runConsolePreset({
@@ -295,6 +307,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
         // Mode changes invalidate journal credentials with the engine reset;
         // other preserved per-mode evidence may still supply this run's history.
         signedIn: () => runLog.signInFor(source, req.workspaceId),
+        workspaceId: req.workspaceId,
       })
       if (!current()) return { cancelled: true }
       if (!result) return result
@@ -310,7 +323,11 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       const executionData = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: executionRuns })
       if (source === 'real' && !result.pending && !result.reason) recordingCapture.hold(useCase, { params: {}, hops: evidenceForTrace(executionData, journalIds), outcome: executionData.trace.some((hop) => hop.status === 'refused') ? 'DENY' : 'RESULT', reply: 'Use the lab Mock reply; Real prose is not kept.', startedAt: executionData.trace[0]?.at, labVersion: packageInfo.version, inFlight: false })
       return response
-    }, { cancel: true })
+      }, { cancel: true })
+    } catch (e) {
+      if (!(e instanceof ExperimentBoundaryError)) throw e
+      return res.status(e.status).json({ ok: false, step, status: e.status, variant: useCase, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: e.code, error_description: e.message } })
+    }
     if (!execution) return res.status(404).json({ error: 'unknown_console_preset' })
     if (execution.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
     res.set('Cache-Control', 'no-store')

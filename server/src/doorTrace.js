@@ -35,7 +35,9 @@ function scrub(value, secret) {
 // ---- Mock -----------------------------------------------------------------------------------------------------------------------------
 // detail: what doors.checkDoorDetailed returned. outcome: { status, body } the lab answered. extra: a further decision the simulation computed.
 export function mockDoorExchange({ step, doorId, token, tool, args, detail, status, body, extra }) {
-  const decisions = [...detail.checks]
+  // The held-token claim branch computes its own decode decision; the door's
+  // preliminary signature check did not produce that branch's result.
+  const decisions = detail.checks ? [...detail.checks] : []
   if (extra) decisions.push(extra)
   const trace = mockTrace({
     url: `https://mcpgw.meridian.invalid/${encodeURIComponent(doorId ?? '')}/mcp`,

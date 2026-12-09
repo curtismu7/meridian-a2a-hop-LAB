@@ -3,6 +3,7 @@ import request from 'supertest'
 import { createRealFlow } from '../src/flow/realFlow.js'
 import { createApp } from '../src/app.js'
 import { createPingOne } from '../src/pingone.js'
+import { createRunLog } from '../src/runLog.js'
 
 const JWK = {
   kty: 'EC', crv: 'P-256', kid: 'stub-external',
@@ -422,14 +423,89 @@ describe('stubbed Real refusal variants', () => {
     pingone.exchangeCode.mockImplementation(async () => tokenReply(nextPerson))
     expect((await flow.signInSubmit({ username: 'next-user', password: 'stub-password' })).ok).toBe(true)
     expect(flow.captured.at(-1).raw).toBe(nextPerson)
-    // Replacing the person invalidates every descendant, even a refusal experiment.
-    expect(await flow.runStep('mcp-payouts')).toMatchObject({ ok: false, status: 400, response: { error: 'stale_run' } })
-    expect(netguard.fetchImpl).not.toHaveBeenCalled()
-    await flow.runStep('external-agent')
-    await flow.runStep('exchange-payouts')
     expect(await flow.runStep('mcp-payouts')).toMatchObject({ ok: true, status: 200 })
-    expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${nextNormal}`)
-    expect(flow.captured.at(-1).decoded.sub).toBe('next.person')
+    expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${normal}`)
+  })
+
+  it('attributes a retained payouts token to that token, not the newer sign-in', async () => {
+    const person = validJWT({ sub: 'previous.person' })
+    const nextPerson = validJWT({ sub: 'next.person' })
+    const normal = validJWT({ sub: 'previous.person', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'previous-actor' } })
+    process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL = 'https://door-stub.example/mcp'
+    const netguard = { fetchImpl: vi.fn(async () => new Response(JSON.stringify({ result: { content: [] } }), { status: 200 })) }
+    const lines = []
+    const runLog = createRunLog({ write: (line) => lines.push(line) })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(normal)] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const realFlow = createRealFlow({ pingone, netguard })
+    const app = createApp({ realFlow, runLog, runObsReaders: [] })
+    await request(app).post('/api/flow/run').send({ step: 'sign-in' })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'first-user', password: 'stub-password' })
+    await request(app).post('/api/flow/run').send({ step: 'external-agent' })
+    await request(app).post('/api/flow/run').send({ step: 'exchange-payouts' })
+    pingone.exchangeCode.mockImplementation(async () => tokenReply(nextPerson))
+    await request(app).post('/api/flow/run').send({ step: 'sign-in' })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'next-user', password: 'stub-password' })
+    expect(realFlow.captured.at(-1).raw).toBe(nextPerson)
+
+    const door = await request(app).post('/api/flow/run').send({ step: 'mcp-payouts' })
+    expect(door.status).toBe(200)
+    expect(JSON.stringify(door.body)).not.toContain('stub-signature')
+    expect(JSON.stringify((await request(app).get('/api/console-data')).body)).not.toContain('stub-signature')
+    expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${normal}`)
+    expect(lines.at(-1)).toContain('door layer=gateway reply status=200 actor=previous-actor result=passed mode=real')
+    expect(lines.at(-1)).not.toContain('next.person')
+    expect(runLog.forSource('real').at(-1)).toMatchObject({ sub: 'previous.person', actor: 'previous-actor', outcome: 'allowed' })
+    const record = await request(app).get('/api/run-observability')
+    expect(record.status).toBe(200)
+    expect(JSON.stringify(record.body)).not.toContain('stub-signature')
+    const gateway = record.body.rows.filter((row) => row.layer === 'gateway' && row.origin === 'response').at(-1)
+    expect(gateway.message).toContain('HTTP 200')
+  })
+
+  it('attributes a retained payouts token when its door transport fails', async () => {
+    const person = validJWT({ sub: 'previous.person' })
+    const nextPerson = validJWT({ sub: 'next.person' })
+    const normal = validJWT({ sub: 'previous.person', scope: 'mp:payouts', client_id: 'stub-payouts-client', act: { sub: 'previous-actor' } })
+    process.env.MERIDIAN_MCP_DOOR_PAYOUTS_URL = 'https://door-stub.example/mcp'
+    const netguard = { fetchImpl: vi.fn(async () => { throw new Error('stub transport failure') }) }
+    const lines = []
+    const runLog = createRunLog({ write: (line) => lines.push(line) })
+    const pingone = {
+      ...stubPingOne({ exchangePayouts: [tokenReply(normal)] }),
+      openFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow' }, cookies: [], codeVerifier: 'stub-verifier' })),
+      submitFlow: vi.fn(async () => ({ status: 200, flow: { id: 'stub-flow', status: 'COMPLETED' }, cookies: [] })),
+      resumeFlow: vi.fn(async () => ({ status: 302, code: 'stub-code' })),
+      exchangeCode: vi.fn(async () => tokenReply(person)),
+    }
+    const realFlow = createRealFlow({ pingone, netguard })
+    const app = createApp({ realFlow, runLog, runObsReaders: [] })
+    for (const step of ['sign-in', 'external-agent', 'exchange-payouts']) {
+      await request(app).post('/api/flow/run').send({ step })
+      if (step === 'sign-in') await request(app).post('/api/flow/sign-in-submit').send({ username: 'first-user', password: 'stub-password' })
+    }
+    pingone.exchangeCode.mockImplementation(async () => tokenReply(nextPerson))
+    await request(app).post('/api/flow/run').send({ step: 'sign-in' })
+    await request(app).post('/api/flow/sign-in-submit').send({ username: 'next-user', password: 'stub-password' })
+
+    const door = await request(app).post('/api/flow/run').send({ step: 'mcp-payouts' })
+    expect(door.status).toBe(200)
+    expect(JSON.stringify(door.body)).not.toContain('stub-signature')
+    expect(JSON.stringify((await request(app).get('/api/console-data')).body)).not.toContain('stub-signature')
+    expect(door.body.status).toBe(502)
+    expect(door.body.response.error).toBe('door_unreachable')
+    expect(netguard.fetchImpl.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${normal}`)
+    expect(lines.at(-1)).toContain('door layer=gateway reply=none actor=previous-actor result=no-reply mode=real')
+    expect(lines.at(-1)).not.toContain('next.person')
+    expect(runLog.forSource('real').at(-1)).toMatchObject({ sub: 'previous.person', actor: 'previous-actor', outcome: 'info' })
+    const record = await request(app).get('/api/run-observability')
+    expect(record.status).toBe(200)
+    expect(JSON.stringify(record.body)).not.toContain('stub-signature')
   })
 
   it.each([
