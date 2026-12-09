@@ -95,5 +95,7 @@ describe('Console evidence projection', () => {
     expect(replyForAction({ ok: true }, data, null, ['d1']).text).toMatch(/routing, not an authorization permit/i)
     expect(replyForAction({ ok: true }, { ...data, trace: [{ ...trace[1], detail: { decision: { matched: false } } }] }, null, ['d1']).text).toMatch(/no specialist/i)
     expect(replyForAction({ ok: false }, data).text).toMatch(/could not complete/i)
+    const rows = [{ payoutId: 'po_8821', amount: 1840.2, date: '2026-10-19' }, { payoutId: 'po_8814', amount: 2185.1, date: '2026-10-16' }]
+    expect(replyForAction({ ok: true }, { ...data, trace: [{ ...trace[2], detail: { ...trace[2].detail, result: { ...trace[2].detail.result, payouts: rows } } }] }, null, ['m1']).text).toBe('Your recent payouts are po_8821: USD 1840.20 on 2026-10-19; po_8814: USD 2185.10 on 2026-10-16. These are simulated Mock results, not a live account query.')
   })
 })

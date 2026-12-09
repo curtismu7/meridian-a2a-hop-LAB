@@ -75,11 +75,11 @@ export async function runConsolePreset({ source, id, runStep, signedIn, workspac
     throw new ExperimentBoundaryError('Named Mock experiments are available only in the default workspace because their in-memory tokens are not workspace-scoped.')
   }
   const executed = []
-  // The bait preset continues through the exchange and door call with its selected
-  // tool. Ordinary concierge prompts retain their routing-only completion contract.
-  const completeIntent = preset.id === 'guest-payment'
+  // Supported concierge requests run their selected specialist tool. The named
+  // no-specialist request stops after its reported routing decision.
+  const completeIntent = preset.category === 'concierge-intents' && preset.id !== 'no-specialist'
   const actionStep = completeIntent ? 'mcp-payouts' : preset.run.step
-  const actionOverrides = completeIntent ? doorRequest({ tool: 'take_guest_payment' }) : preset.run.overrides
+  const actionOverrides = preset.id === 'guest-payment' ? doorRequest({ tool: 'take_guest_payment' }) : preset.run.overrides
   const stop = (result, step) => {
     if (result?.piFlow || result?.needsMore) return { presetId: id, pending: true, reason: 'awaiting-sign-in', step, executed }
     if (result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return { presetId: id, pending: false, reason: 'prerequisite-failed', step, executed }

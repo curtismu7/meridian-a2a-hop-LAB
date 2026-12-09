@@ -50,7 +50,15 @@ export function replyForAction(result, data, recording = null, journalIds = null
   if (terminal.status === 'awaiting-input') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again.' }
   if (terminal.hopId === 'concierge-decides' && terminal.detail?.decision?.matched === false) return { who: 'Concierge', text: 'The concierge matched no specialist for this request. No specialist tool was called and no authorization permit is claimed.' }
   if (terminal.hopId === 'concierge-decides') return { who: 'Concierge', text: `The concierge chose ${terminal.detail?.decision?.specialist || 'a specialist'} for ${terminal.detail?.decision?.tool || 'the selected tool'}. This is routing, not an authorization permit.` }
-  if (terminal.hopId === 'mcp-payouts') return { who: 'Agent', text: terminal.detail?.resultSource === 'local-backends' ? `The local backends returned ${terminal.detail?.result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : terminal.detail?.gatewayContacted ? 'The door returned a tool result. The evidence distinguishes its checks from the tool response.' : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
+  if (terminal.hopId === 'mcp-payouts') {
+    const result = terminal.detail?.result
+    const rows = Array.isArray(result?.payouts) ? result.payouts : []
+    if (terminal.detail?.request?.tool === 'query_account_payouts' && rows.length) {
+      const amounts = rows.map((row) => `${row.payoutId}: USD ${Number(row.amount).toFixed(2)} on ${row.date}`).join('; ')
+      return { who: 'Agent', text: `Your recent payouts are ${amounts}. These are simulated Mock results, not a live account query.` }
+    }
+    return { who: 'Agent', text: terminal.detail?.resultSource === 'local-backends' ? `The local backends returned ${result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : terminal.detail?.gatewayContacted ? `The door returned ${result?.rows ?? 0} payout result rows. The evidence distinguishes its checks from the tool response.` : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
+  }
   if (terminal.detail?.variantOutcome === 'accepted') return { who: 'Agent', text: text(terminal.reason) || 'The exchange accepted this experiment. Its returned-token evidence is below; no refusal is claimed.' }
   return { who: 'Agent', text: `${locale(data, terminal.hopId).title} completed. The response and redacted token claims are in Evidence.` }
 }

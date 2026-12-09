@@ -136,7 +136,7 @@ describe('Console data: no run and executable presets', () => {
     recordingLoader.find.mockReturnValue({ source: 'recorded', recordedAt: '2026-12-01', params: {}, hops: [{ n: 1, kind: 'sign-in', from: 'browser', to: 'idp', verdict: 'ok', request: {}, response: {}, source: 'recorded', recordedAt: '2026-12-01' }] })
     const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts', overrides: { intent: 'client text must not become execution' } })
     expect(res.body.recorded.source).toBe('recorded')
-    expect(res.body.executed).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+    expect(res.body.executed).toEqual(STEP_IDS.slice(0, 6))
     expect(res.body.data.trace).toEqual([])
     expect(recordingLoader.find).toHaveBeenCalledWith('recent-payouts', {})
   })
@@ -151,11 +151,19 @@ describe('Console data: no run and executable presets', () => {
     expect(res.body.data.tokens).toEqual([])
   })
 
+  it('returns the selected payouts query through the door and includes its bounded answer rows', async () => {
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    const terminal = res.body.data.trace.at(-1)
+    expect(terminal).toMatchObject({ hopId: 'mcp-payouts', status: 'completed', detail: { request: { tool: 'query_account_payouts' }, result: { status: 200, rows: 5 } } })
+    expect(terminal.detail.result.payouts).toHaveLength(5)
+    expect(terminal.detail.result.payouts[0]).toMatchObject({ payoutId: 'po_8821', amount: 1840.22, currency: 'USD', account: 'Meridian **8821' })
+  })
+
   it('falls back to real Mock execution when no exact recording exists', async () => {
     const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
     expect(res.body.pending).toBe(false)
     expect(res.body.recorded).toBeUndefined()
-    expect(res.body.executed).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+    expect(res.body.executed).toEqual(STEP_IDS.slice(0, 6))
     expect(res.body.data.trace.length).toBeGreaterThan(0)
   })
 
@@ -393,10 +401,10 @@ describe('Console data: current Mock run', () => {
       await request(app).post('/api/flow/reset')
       const res = await request(app).post('/api/console-data/run').send({ presetId: action.id, overrides: { intent: 'Take a guest payment' }, step: 'mcp-payouts' })
       expect(res.status).toBe(200)
-      expect(res.body.executed).toEqual(action.id === 'guest-payment'
-        ? [...STEP_IDS.slice(0, 6)]
-        : ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
-      expect(res.body.data.trace.at(-1).hopId).toBe(action.id === 'guest-payment' ? 'mcp-payouts' : 'concierge-decides')
+      expect(res.body.executed).toEqual(action.id === 'no-specialist'
+        ? ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides']
+        : [...STEP_IDS.slice(0, 6)])
+      expect(res.body.data.trace.at(-1).hopId).toBe(action.id === 'no-specialist' ? 'concierge-decides' : 'mcp-payouts')
       const decision = res.body.data.trace.find((entry) => entry.hopId === 'concierge-decides').detail.decision
       expect(decision.matched, action.id).toBe(action.id !== 'no-specialist')
       expect(decision.tool, action.id).toBe(['recent-payouts', 'account-balance'].includes(action.id) ? 'query_account_payouts' : ['guest-payment'].includes(action.id) ? 'take_guest_payment' : null)
@@ -412,17 +420,17 @@ describe('Console data: current Mock run', () => {
     const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
     expect(res.body.pending).toBe(false)
     expect(res.body.data.runId).not.toBe(before.runId)
-    expect(res.body.data.trace.map((entry) => entry.hopId)).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
-    expect(res.body.data.hops.find((hop) => hop.id === 'mcp-payouts').status).toBe('not-run')
-    expect(res.body.data.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange'])
+    expect(res.body.data.trace.map((entry) => entry.hopId)).toEqual(STEP_IDS.slice(0, 6))
+    expect(res.body.data.hops.find((hop) => hop.id === 'mcp-payouts').status).toBe('completed')
+    expect(res.body.data.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts'])
     const afterCaptures = (await request(app).get('/api/flow/captured')).body
     expect(afterCaptures.tokens.slice(0, captures.tokens.length)).toEqual(captures.tokens)
-    expect(afterCaptures.tokens.slice(captures.tokens.length).map((token) => token.label)).toEqual(['Third-party exchange: external agent -> domain token'])
+    expect(afterCaptures.tokens.slice(captures.tokens.length).map((token) => token.label)).toEqual(['Third-party exchange: external agent -> domain token', 'Exchange: concierge -> payouts'])
     expect(res.body.data.trace.filter((entry) => entry.hopId === 'third-party-exchange')).toHaveLength(1)
     const tokenTraces = res.body.data.trace.filter((entry) => entry.tokens.length)
-    expect(tokenTraces.map((entry) => entry.hopId)).toEqual(['sign-in', 'third-party-exchange'])
+    expect(tokenTraces.map((entry) => entry.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts'])
     for (const entry of tokenTraces) expect(entry.tokens[0].id).toBe(`${entry.id}-${entry.hopId}`)
-    expect(tokenTraces.at(-1).tokens[0]).toEqual({ ...res.body.data.tokens.find((token) => token.hopId === 'third-party-exchange'), id: tokenTraces.at(-1).tokens[0].id })
+    expect(tokenTraces.at(-1).tokens[0]).toEqual({ ...res.body.data.tokens.find((token) => token.hopId === 'exchange-payouts'), id: tokenTraces.at(-1).tokens[0].id })
   })
 
   it('restores only the latest Mock preset after a refusal and a normal prompt', async () => {
@@ -432,8 +440,9 @@ describe('Console data: current Mock run', () => {
     expect(restored.runId).toBe(clean.body.data.runId)
     expect(restored.runId).not.toBe(refused.body.data.runId)
     expect(restored.trace).toEqual(clean.body.data.trace)
-    expect(restored.trace.every((entry) => entry.hopId !== 'mcp-payouts' && entry.status !== 'refused')).toBe(true)
-    expect(restored.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange'])
+    expect(restored.trace.every((entry) => entry.status !== 'refused')).toBe(true)
+    expect(restored.trace.at(-1)).toMatchObject({ hopId: 'mcp-payouts', status: 'completed' })
+    expect(restored.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts'])
   })
 
   it('names the wrong door in the projected experiment request', async () => {
@@ -1338,7 +1347,8 @@ describe('Console execution ownership', () => {
     const own = (body) => body.data.trace.filter((entry) => body.journalIds.includes(entry.id))
     expect(own(newer.body).find((entry) => entry.hopId === 'concierge-decides').detail.decision.tool).toBe('take_guest_payment')
     expect(own(newer.body).at(-1).detail.request.tool).toBe('take_guest_payment')
-    expect(own(older.body).at(-1).detail.decision.tool).toBe('query_account_payouts')
+    expect(own(older.body).find((entry) => entry.hopId === 'concierge-decides').detail.decision.tool).toBe('query_account_payouts')
+    expect(own(older.body).at(-1).detail.request.tool).toBe('query_account_payouts')
     expect(newer.body.journalIds).not.toEqual(older.body.journalIds)
     expect((await request(app).post('/api/recordings/capture').send({ useCase: 'guest-payment' })).text).toContain('take_guest_payment')
     expect((await request(app).post('/api/recordings/capture').send({ useCase: 'recent-payouts' })).text).toContain('query_account_payouts')
@@ -1558,7 +1568,7 @@ describe('Console data: same adapter over stubbed Real steps', () => {
     expect(recording.labVersion).toBe('0.1.0')
     expect(mockTwin).toHaveBeenCalledWith('recent-payouts')
     expect(recording.outcome).not.toBe('DENY')
-    expect(recording.hops.filter((hop) => hop.verdict !== 'skip').map((hop) => hop.kind)).toEqual(['live-actor-token', 'actor-token', 'llm-plan'])
+    expect(recording.hops.filter((hop) => hop.verdict !== 'skip').map((hop) => hop.kind)).toEqual(['live-actor-token', 'actor-token', 'llm-plan', 'token-exchange', 'tool-dispatched'])
     expect(recording.hops.every((hop) => hop.verdict !== 'deny')).toBe(true)
     const old = await request(app).post('/api/recordings/capture').send({ useCase: 'skip-concierge' })
     expect(JSON.parse(old.text).outcome).toBe('DENY')

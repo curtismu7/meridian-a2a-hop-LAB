@@ -174,7 +174,7 @@ function safeTrace(exchange) {
 
 // Every trace/hop field is selected explicitly. Even a hostile or malformed
 // upstream response cannot introduce pi.flow state, free text or a secret.
-export function consoleDetail(result) {
+export function consoleDetail(result, source = 'mock') {
   const detail = {}
   if (Number.isInteger(result?.status)) detail.status = result.status
   if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'].includes(result?.variant) && ['accepted', 'allowed', 'refused', 'unknown'].includes(result.variantOutcome)) {
@@ -200,6 +200,17 @@ export function consoleDetail(result) {
   if (result?.result) detail.result = {
     status: Number.isInteger(result.result.status) ? result.result.status : null,
     rows: Array.isArray(result.result.payouts) ? result.result.payouts.length : 0,
+    // Only the in-process Mock payout rows are illustrated answer data. A
+    // live resource's arbitrary fields never cross this Console boundary.
+    ...(source === 'mock' && Array.isArray(result.result.payouts) ? { payouts: result.result.payouts.slice(0, 20).map((row) => ({
+      payoutId: boundedText(row?.payoutId),
+      state: boundedText(row?.state),
+      amount: typeof row?.amount === 'number' && Number.isFinite(row.amount) ? row.amount : null,
+      currency: row?.currency === 'USD' ? 'USD' : null,
+      account: boundedText(row?.account),
+      date: boundedText(row?.date),
+      reference: boundedText(row?.reference),
+    })) } : {}),
   }
   if (Array.isArray(result?.gatewayTrace)) detail.gatewayTrace = result.gatewayTrace.slice(0, 10).map(safeTrace)
   if (['no-actor-token', 'skip-concierge'].includes(result?.variant) && ['third-party-exchange', 'exchange-payouts'].includes(result.step)) {
@@ -331,7 +342,7 @@ export function buildConsoleData({ source, workspaceId, steps, runs }) {
       }
     }
     const outcome = consoleOutcome(run.result)
-    const detail = consoleDetail(run.result)
+    const detail = consoleDetail(run.result, source)
     const request = consoleRequest(run.stepId, source, run.result, run.overrides)
     let reply = statusReply(run.result)
     if (run.result.step === 'mcp-payouts') {
