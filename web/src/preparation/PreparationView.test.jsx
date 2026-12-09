@@ -4,6 +4,8 @@ import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import PreparationView, { createPreparationStore } from './PreparationView.jsx'
 import { api } from '../api.js'
+import { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
+import { tokensOf } from '../agent-run/tokenChain.js'
 
 vi.mock('../api.js', () => ({ api: { consoleData: vi.fn(), runConsolePreset: vi.fn(), run: vi.fn(), reset: vi.fn(), signInSubmit: vi.fn(), saveRecording: vi.fn() } }))
 const flowEdges = vi.hoisted(() => vi.fn())
@@ -397,10 +399,18 @@ describe('Console first preparation', () => {
   })
 
   it('1/6: renders attached redacted tokens and the actual request in Console and Details', async () => {
-    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    const data = { ...completed, trace: [{ ...completed.trace[0], tokens: [{ ...completedToken, role: 'person' }] }] }
+    const header = evidenceForTrace(data, ['s1'])[0].request.body.subject_token.header
+    expect(header.status).toMatch(/Header withheld/)
+    expect(tokensOf(evidenceForTrace(data, ['s1']))[0].header).toMatchObject(header)
+    api.consoleData.mockResolvedValue({ status: 200, body: data })
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await waitFor(() => expect(document.querySelector('[aria-label="Active Tokens"] .console-count')).toHaveTextContent('1'))
-    expect(document.querySelector('.console-token__list')).toHaveTextContent('jordan')
+    await waitFor(() => expect(document.querySelector('.console-token__list')).toHaveTextContent('jordan'))
+    fireEvent.click(screen.getByRole('button', { name: /Expand subject token/ }))
+    expect(screen.getByTestId('console-token-header')).not.toHaveTextContent('null')
+    expect(screen.getByTestId('console-token-header')).toHaveTextContent('Header withheld with the redacted token')
+    expect(screen.getByTestId('console-token-claims')).toHaveTextContent('jordan')
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('step-detail')).toHaveTextContent('jordan')
     expect(screen.getByTestId('step-detail')).toHaveTextContent('grant_type')
