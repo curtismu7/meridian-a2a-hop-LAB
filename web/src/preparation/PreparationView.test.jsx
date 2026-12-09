@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import PreparationView, { createPreparationStore } from './PreparationView.jsx'
 import { api } from '../api.js'
 
 vi.mock('../api.js', () => ({ api: { consoleData: vi.fn(), runConsolePreset: vi.fn(), run: vi.fn(), reset: vi.fn(), signInSubmit: vi.fn(), saveRecording: vi.fn() } }))
+const flowEdges = vi.hoisted(() => vi.fn())
+vi.mock('@xyflow/react', async (load) => {
+  const actual = await load()
+  return { ...actual, ReactFlow: (props) => { flowEdges(props.edges); return createElement(actual.ReactFlow, props) } }
+})
 const categories = [
   { id: 'concierge-intents', title: 'Concierge intents', prompts: [{ id: 'recent-payouts', intent: 'Show my recent payouts', run: { step: 'concierge-decides' } }] },
   { id: 'refusal-cases', title: 'Existing refusal cases', prompts: [{ id: 'unknown-iss', label: 'Unknown issuer', run: { step: 'third-party-exchange' } }] },
@@ -13,12 +19,31 @@ const empty = { source: 'mock', runId: 'g1', hops: [{ id: 'delegation-chain', n:
 const completedToken = { id: 'captured-1', hopId: 'sign-in', role: 'person', redacted: true, raw: null, claims: { iss: 'https://issuer.example', sub: 'jordan' } }
 const completed = { ...empty, tokens: [completedToken], trace: [{ id: 's1', hopId: 'sign-in', status: 'completed', detail: { request: { method: 'POST', grant_type: 'password', redacted: true }, response: { status: 200 } }, tokens: [completedToken] }] }
 const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {} : { journalIds: result.executed || [] }), ...overrides })
-const resetShell = (resetRef) => ({ onReset: () => resetRef.current?.() })
+const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
 beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
 describe('Console first preparation', () => {
+  it('renders the lab-named request actors before a run, with Poppy explicitly disabled', async () => {
+    const source = readFileSync('src/preparation/PreparationView.jsx', 'utf8')
+    expect(source).toMatch(/graph=\{graph\}[^>]*poppyFlow=\{false\}/)
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('topology-canvas')
+    await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(6))
+    await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith(expect.arrayContaining([
+      expect.objectContaining({ id: 'hdefault-0', source: 'a2a', target: 'idp' }),
+      expect.objectContaining({ id: 'hdefault-1', source: 'idp', target: 'agent' }),
+      expect.objectContaining({ id: 'hdefault-2', source: 'browser', target: 'agent' }),
+      expect.objectContaining({ id: 'hdefault-3', source: 'agent', target: 'idp' }),
+    ])))
+    const labels = [...document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')].map((node) => node.textContent)
+    for (const name of ['Jordan', 'Jordan’s request', 'Northbridge Agents', 'PingAir concierge', 'Payouts MCP']) expect(labels.join('\n')).toContain(name)
+    expect(labels.join('\n')).not.toContain('Poppy')
+    expect(labels.join('\n')).not.toContain('Personal agent')
+    expect(document.querySelector('[data-testid="console-empty-run"]').textContent).toMatch(/Only the steps the run actually reports/)
+  })
+
   it('choosing a suggestion fills once and needs Send; unknown typed text posts nothing', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
@@ -169,9 +194,14 @@ describe('Console first preparation', () => {
     fireEvent.click(screen.getByTestId('composer-send'))
     fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
     await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
+    onReset.mockClear()
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     await waitFor(() => expect(screen.queryByTestId('turn')).not.toBeInTheDocument())
-    expect(api.consoleData).toHaveBeenCalledTimes(2)
+    // Initial catalog load plus one refresh for each deliberate Reset click.
+    expect(api.consoleData).toHaveBeenCalledTimes(3)
     fireEvent.change(await screen.findByTestId('prompt-suggestions'), { target: { value: 'recent-payouts' } })
     expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts')
   })

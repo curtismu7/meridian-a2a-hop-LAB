@@ -9,7 +9,8 @@ import RecordingBadge from '../recordings/RecordingBadge.jsx'
 import { Json } from '../components/JsonPane.jsx'
 import SignInForm from '../SignInForm.jsx'
 import { api } from '../api.js'
-import { cast } from '../cast.js'
+import { cast, fillCast } from '../cast.js'
+import { loadDiagram } from '../diagrams/index.js'
 import { ACTORS } from '../evidence/lanes.js'
 import './preparation.css'
 
@@ -143,7 +144,21 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   // The shared composer.step reveals an existing hop via live.stepForward().
 
+  const resetEvent = useRef(-1)
+
   async function startOver() {
+    // Canonical TopMenu invokes onReset and the AgentColumn event bridge in the
+    // same click task. Coalesce only those synchronous calls; a later task is a
+    // fresh activation, even if a previous asynchronous reset failed.
+    if (resetEvent.current === -1) {
+      const operation = startOverOnce()
+      resetEvent.current = operation
+      queueMicrotask(() => { resetEvent.current = -1 })
+    }
+    return resetEvent.current
+  }
+
+  async function startOverOnce() {
     const token = ++generation.current
     sending.current = false
     setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setWaiting(false); setSignBusy(false); setError(''); setSelected(null); setCaptureBusy(false); setCaptureMessage('')
@@ -263,19 +278,31 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const agent = <AgentColumn
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
     status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
-    turns={chatTurns} live={live} panel={signInPanel} excludeFromViewSwitcher
+    turns={chatTurns} live={live} panel={signInPanel} excludeFromViewSwitcher onStartOver={startOver}
     composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send', step: { disabled: !stepAvailable, title: stepAvailable ? 'Reveal the next reported hop' : 'No further reported hop to reveal', onStep: live.stepForward } }}
   />
   const evidence = <EvidenceColumn
     hops={run.hops} shown={live.shown} started={run.hops.length > 0} selected={selected} onSelect={setSelected} onCloseDetail={() => setSelected(null)}
     decision={decision} working={pending || live.playing} runKey={run.key} onReplay={live.replay} onSkip={live.skip} saveTurns={turns.filter((turn) => turn.runKey === run.key)}
     JsonView={Json} real={source === 'real'} active={active} starterCast={['browser', 'idp', 'a2a', 'agent', 'gateway', 'mcp']} headerExtra={headerExtra}
-    /* Exactly the five shared evidence views; token claims arrive redacted from the server projection. */
-    flowControls={false}
   />
 
   // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
   const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
+  // Reuse the named diagram-studio data, but only the route taxonomy the lab's
+  // evidence adapter records. A specialist or Privilege door is not an observed
+  // endpoint when its recorded request runs between PingAir concierge and MCP.
+  const graph = useMemo(() => {
+    const studio = loadDiagram('mh-delegation-chain')
+    const ids = { jordan: 'browser', external: 'a2a', as: 'idp', concierge: 'agent', 'payouts-mcp': 'mcp' }
+    const nodes = studio.nodes.filter((node) => ids[node.id]).map(({ id, ...node }) => ({
+      ...node, id: ids[id], label: fillCast(node.label), sub: node.sub.map(fillCast),
+    }))
+    const edges = studio.edges.filter((edge) => ids[edge.source] && ids[edge.target]).map(({ source, target }) => ({ source: ids[source], target: ids[target] }))
+    nodes.push({ id: 'page', group: 'person', label: `${cast.personShort}’s request`, sub: ['Lists the fixed prompts', 'Never carries a token'] })
+    nodes.sort((a, b) => ['browser', 'page', 'a2a', 'agent', 'idp', 'mcp'].indexOf(a.id) - ['browser', 'page', 'a2a', 'agent', 'idp', 'mcp'].indexOf(b.id))
+    return { nodes, edges, steps: studio.steps }
+  }, [])
   const intro = {
     title: 'PingAir payouts concierge',
     summary: 'Ask the concierge about payouts. The agent chooses only a listed fixed action; the decision shown here is the one recorded by the run. Choose Step through for the full seven-hop token-exchange walkthrough.',
@@ -296,8 +323,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     {restoration?.runKey === run.key && <div className="notice" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
     <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
-      layoutProps={{ evidence, labId: '/meridian-a2a-hop/' }}
+      // App's shellBar.onReset delegates to generation-guarded startOver through
+    // resetRef; the layout therefore receives no second direct event bridge.
+    layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}
       details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
-      run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} intro={intro} />
+      run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} graph={graph} intro={intro} poppyFlow={false} />
   </section>
 }

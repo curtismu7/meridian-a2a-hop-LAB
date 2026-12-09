@@ -1,16 +1,19 @@
 // Console first, then Show details opens the unchanged Agent + Evidence UI
 // (docs/specs/2026-12-08-console-then-details.md).
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import ConsoleViews, { nextConsoleStep, startConsoleViewOf } from "./ConsoleViews";
+import { runProgress } from "./ConsoleFlow";
 import { AgentSlot } from "./AgentSlot";
 import AgentColumn from "./AgentColumn";
 import AgentRunLayout from "./AgentRunLayout";
-import TopologyView, { compactConsoleLayout, compactRouteClear, consoleLegend, consoleRoute, fitConsoleRoutes, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
+import ShellBar from "../top-menu/ShellBar";
+import TopologyView, { compactConsoleLayout, compactRouteClear, consoleLegend, consoleRoute, diagramCaption, fitConsoleRoutes, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
 import { tokensOf } from "./tokenChain";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const rf = vi.hoisted(() => ({ fitView: vi.fn(() => Promise.resolve(true)), setViewport: vi.fn(() => Promise.resolve(true)), getViewport: () => ({ x: 0, y: 0, zoom: 1 }), getNodes: () => [], remeasure: vi.fn() }));
 const media = vi.hoisted(() => ({ compact: false, reduced: true }));
@@ -22,7 +25,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   return {
     Background: () => null, BackgroundVariant: { Dots: "dots" }, Controls: () => <span data-testid="inherited-zoom-controls" />, getBezierPath: actual.getBezierPath, getViewportForBounds: actual.getViewportForBounds,
     Handle: () => null, MarkerType: { ArrowClosed: "arrow" }, Panel: ({ children }) => <div>{children}</div>, Position: { Top: "top", Bottom: "bottom", Left: "left", Right: "right" },
-    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
+    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}:${e.className || ""}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
     ReactFlowProvider: provider, useNodesInitialized: () => true, useNodesState: (initial) => [initial, vi.fn(), vi.fn()], useReactFlow: () => rf, useUpdateNodeInternals: () => rf.remeasure,
   };
 });
@@ -86,7 +89,10 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
   test("Console uses A2A's light Ping Identity shell; Details keeps the standard brand", () => {
     fixture();
     expect(screen.getByTestId("shell-bar")).toHaveClass("shell-bar--console");
-    expect(screen.getByRole("img", { name: "Ping Identity" })).toHaveAttribute("src", "/branding/ping-identity.svg");
+    const logo = screen.getByRole("img", { name: "Ping Identity" });
+    expect(logo.getAttribute("src")).toBe("./branding/ping-identity.svg");
+    expect(logo.src).toBe("http://localhost:3000/console-test/branding/ping-identity.svg");
+    expect(logo.src).not.toBe("http://localhost:3000/branding/ping-identity.svg");
     const shellCss = readFileSync(join(process.cwd(), "src/top-menu/top-menu.css"), "utf8");
     // This stays light under dark themes and fixes --on-box locally: the shared dark header cannot leak through.
     expect(shellCss).toMatch(/--on-box: var\(--console-shell-text\);/);
@@ -113,6 +119,14 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     sessionStorage.setItem("agentRun.console:/console-test/", "details");
     expect(startConsoleViewOf("/other-lab/", undefined, "")).toBe("console");
     expect(startConsoleViewOf("/console-test/", undefined, "")).toBe("details");
+    for (const env of ["classic", "full", "consumer", "site"]) {
+      expect(startConsoleViewOf(`/query-${env}/`, env, "?details")).toBe("details");
+      expect(startConsoleViewOf(`/story-${env}/`, env, "?story=1")).toBe("details");
+      expect(startConsoleViewOf(`/console-${env}/`, "details", `?${env}`)).toBe("console");
+      sessionStorage.setItem(`agentRun.console:/saved-${env}/`, "details");
+      expect(startConsoleViewOf(`/saved-${env}/`, env, "")).toBe("details");
+    }
+    sessionStorage.clear();
     expect(startConsoleViewOf("/console-test/", "classic", "")).toBe("console");
     sessionStorage.setItem("agentRun.console:/console-test/", "classic");
     expect(startConsoleViewOf("/console-test/", undefined, "")).toBe("console");
@@ -138,6 +152,50 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     expect(draft.value).toBe("keep this unfinished draft");
     expect(f.onAsk).not.toHaveBeenCalled();
     expect(JSON.parse(sessionStorage.getItem("agentRun.console:/console-test/"))).toBe("console");
+  });
+
+  test("an external shell preserves its own controls and never nests its emitted destination switches", async () => {
+    function ExternalShell() {
+      const [current, setCurrent] = useState({ view: "console", extra: null });
+      const [story, setStory] = useState("demo");
+      const [locked, setLocked] = useState(false);
+      const onViewChange = useCallback((view, extra) => setCurrent({ view, extra }), []);
+      const labExtra = useMemo(() => ({ node: <button onClick={() => setLocked((v) => !v)}>Lab control {locked ? "locked" : "open"}</button>, sheet: <span>Phone lab control {locked ? "locked" : "open"}</span> }), [locked]);
+      const demoStory = { value: story, onChange: setStory, disabledReason: locked ? "Lab workflow locked Story" : undefined };
+      return <><ShellBar extra={{ node: <>{labExtra.node}{current.extra?.node}</>, sheet: <>{labExtra.sheet}{current.extra?.sheet}</> }} brand={{ mark: "CT", name: "External Console test" }} demoStory={current.view === "details" ? demoStory : undefined} />
+        <ConsoleViews externalHeader onViewChange={onViewChange} labId="/external-console/" prompts={[]} agent={<Agent turns={[]} />}
+          shellBar={{ brand: { mark: "CT", name: "External Console test" } }} layoutProps={{ onStartOver: vi.fn(), evidence: <aside>Evidence</aside> }}
+          details={(slot) => <main data-testid="unchanged-details">Unchanged details{slot}</main>} run={{ hops: [], shown: [], mode: "mock", JsonView: Json }} /> </>;
+    }
+    render(<ExternalShell />);
+    expect(document.querySelectorAll('[data-testid="shell-bar"]').length).toBe(1);
+    expect(await screen.findByRole("button", { name: "Lab control open" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(screen.getByText("Phone lab control open")).toBeTruthy();
+    expect(screen.queryByTestId("story-toggle-demo")).toBeNull();
+    screen.getByTestId("extra-view-switch-sheet").focus();
+    fireEvent.click(screen.getByTestId("extra-view-switch-sheet"));
+    expect(screen.queryByTestId("menu-sheet")).toBeNull();
+    expect(screen.getByRole("button", { name: "Menu" })).toHaveFocus();
+    expect(await screen.findByTestId("unchanged-details")).toBeTruthy();
+    await screen.findByRole("button", { name: "Console view" });
+    expect(document.querySelectorAll('[data-testid="shell-bar"]').length).toBe(1);
+    expect(screen.queryByRole("button", { name: "Show details" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Console view" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("story-toggle-story"));
+    expect(screen.getByTestId("story-toggle-story")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getAllByRole("button", { name: "Lab control open" })[0]);
+    expect(screen.getByRole("button", { name: "Lab control locked" })).toBeTruthy();
+    expect(screen.getByTestId("story-toggle-story")).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByTestId("story-toggle-story")).toHaveAttribute("title", "Lab workflow locked Story");
+    expect(screen.queryByRole("button", { name: "Show details" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(screen.getByTestId("extra-view-switch-sheet"));
+    expect(screen.queryByTestId("menu-sheet")).toBeNull();
+    await screen.findByRole("button", { name: "Show details" });
+    expect(screen.queryByRole("button", { name: "Console view" })).toBeNull();
+    expect(screen.queryByTestId("story-toggle-demo")).toBeNull();
+    expect(screen.getByRole("button", { name: "Lab control locked" })).toBeTruthy();
   });
 
   test("the unchanged Details page's AgentSlot receives the persistent agent AND its run layout", () => {
@@ -179,6 +237,9 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     const consoleCss = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
     const sized = ".console-view .work[data-agent-sized] .agentcol:not(.agentcol--floating):not(.agentcol--window)";
     expect(consoleCss).toContain(`${sized} { flex: 1 1 auto; width: 100%; max-width: 100%;`);
+    // The saved docked geometry must not turn a shared floating/windowed agent back into a static block.
+    expect(consoleCss).toContain(".console-view .agentcol:not(.agentcol--floating):not(.agentcol--window) { position: static; width: 100%; height: 100%; }");
+    expect(consoleCss).not.toMatch(/\.console-view \.agentcol \{ position: static/);
   });
 
   test("the reserved fourth track is a gap and seven tracks fit the grid's inner content box", () => {
@@ -260,9 +321,128 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     expect(fold).toBeVisible();
     fireEvent.click(fold);
     const restore = screen.getByRole("button", { name: /Show the agent — Recovery agent/ });
-    expect(restore).toBeVisible();
-    fireEvent.click(restore);
-    expect(screen.getByTestId("agent-column")).toBeVisible();
+    expect(restore).toBeInTheDocument();
+    const agent = screen.getByTestId("agent-column");
+    fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    expect(screen.getByTestId("agent-column")).toBe(agent);
+    expect(agent).not.toHaveAttribute("hidden");
+    expect(screen.getByTestId("composer-input")).toBeInTheDocument();
+    expect(localStorage.getItem("agent-run.folded:/console-test/")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByRole("button", { name: /Show the agent — Recovery agent/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Show the agent — Recovery agent/ }));
+    expect(agent).not.toHaveAttribute("hidden");
+  });
+});
+
+describe("Console optional props, held runs and neutral actors", () => {
+  test("omitted prompt, shell and layout props render a usable empty Console", () => {
+    const ask = vi.fn();
+    expect(() => render(<ConsoleViews labId="optional-console" onAsk={ask} agent={<Agent turns={[]} />} run={{ hops: [], shown: [] }} details={<main />} />)).not.toThrow();
+    expect(screen.getByTestId("console-no-prompts")).toHaveTextContent("Type a message in Chat instead.");
+    expect(screen.getByTestId("one-agent")).toBeInTheDocument();
+  });
+  test("a held approval blocks a new preset even when the lab is not busy; answering resumes presets", () => {
+    const held = { ...hops[1], n: 2, verdict: "held", title: "Approval needed" };
+    const alreadyRecorded = [hops[0]];
+    const f = fixture({ busy: false, run: { hops: [...alreadyRecorded, held], shown: [...alreadyRecorded, held], live: { shown: [...alreadyRecorded, held], done: false, playing: false, held: true }, mode: "mock", runKey: "held-run" } });
+    const preset = screen.getByTestId("console-prompt-order");
+    expect(preset).toHaveAttribute("aria-disabled", "true");
+    expect(preset).toHaveAttribute("title", "Answer the pending approval before starting another run");
+    fireEvent.click(preset);
+    expect(f.onAsk).not.toHaveBeenCalled();
+    f.result.rerender(<ConsoleViews {...f} run={{ ...f.run, live: { ...f.run.live, done: true, held: false } }} />);
+    fireEvent.click(preset);
+    expect(f.onAsk).toHaveBeenCalledOnce();
+  });
+  test("the diagram retains its supplied actors in the resizable canvas before a run", () => {
+    fixture({ graph: { nodes: [{ id: "agent", label: "Travel agent" }], edges: [] }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false } } });
+    expect(screen.getByTestId("console-diagram-canvas")).toContainElement(screen.getByRole("button", { name: "Travel agent: show details" }));
+  });
+
+  test("a supplied graph draws its neutral default before a run, after Start over and across mode changes", () => {
+    const graph = {
+      nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "Travel agent" }, { id: "idp", label: "Sign-in service" }, { id: "api", label: "Trips service" }],
+      edges: [
+        { source: "browser", target: "agent" },
+        { source: "agent", target: "idp" },
+        { source: "agent", target: "api" },
+      ],
+    };
+    const f = fixture({ graph, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock", runKey: "before" } });
+    const expectNeutral = () => {
+      expect(screen.queryByTestId("topology-empty")).toBeNull();
+      expect(screen.getByTestId("console-empty-run")).toHaveTextContent("Only the steps the run actually reports");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0:idle");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("api:720,0:idle");
+      expect(screen.getByRole("button", { name: "Travel agent: show details" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Trips service: show details" })).toBeInTheDocument();
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("hdefault-0");
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("hdefault-2");
+      expect(screen.getByTestId("console-edges")).toHaveTextContent("tp-edge--future");
+      expect(screen.getByTestId("console-edges")).not.toHaveTextContent(/tp-edge--now|tp-edge--deny/);
+      expect(screen.queryByText(/1\. |2\. |Ask$|Push$|Token$/)).toBeNull();
+      expect(screen.queryByTestId("console-progress-status")).toBeNull();
+      expect(screen.getByTestId("tokens-empty")).toHaveTextContent("No token has been carried yet");
+      for (const id of ["0", "1", "2"]) expect(screen.getByTestId(`dk-label-hdefault-${id}`)).toHaveAttribute("data-state", "pending");
+      expect(screen.getByTestId("console-edges")).not.toHaveTextContent(/undefined/);
+      expect(document.querySelectorAll('[data-testid^="dk-label-h"][data-state="complete"]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-testid^="tp-node-"][data-state="deny"]')).toHaveLength(0);
+    };
+    expectNeutral();
+    f.result.rerender(<ConsoleViews {...f} run={{ ...f.run, runKey: "reset", mode: "real" }} />);
+    expectNeutral();
+  });
+
+  test("actor-only and self-edge supplied graphs keep every actor neutral before a run", () => {
+    for (const edges of [[], [{ source: "agent", target: "agent" }]]) {
+      fixture({ graph: { nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "One agent" }], edges }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock", runKey: "actors-only" } });
+      expect(screen.queryByTestId("topology-empty")).toBeNull();
+      expect(screen.getByRole("button", { name: "Customer: show details" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "One agent: show details" })).toBeInTheDocument();
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0:idle");
+      expect(screen.getByTestId("console-nodes")).toHaveTextContent("agent:240,0:idle");
+      expect(screen.getByTestId("console-edges")).toBeEmptyDOMElement();
+      expect(screen.getByTestId("tokens-empty")).toHaveTextContent("No token has been carried yet");
+      expect(screen.queryByTestId("console-progress-status")).toBeNull();
+      cleanup();
+    }
+  });
+
+  test("an expanded failed Activity row outranks the generic expanded-row success color", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const failed = css.match(/\.console-trace li\[data-verdict="deny"\], \.console-trace li\[data-verdict="error"\]([^{}]*)\{([^}]+)\}/);
+    expect(failed).not.toBeNull();
+    expect(failed[1]).toContain(', .console-trace__list > li[data-verdict="deny"]:has(details[open]), .console-trace__list > li[data-verdict="error"]:has(details[open]) ');
+    expect(failed[2]).toMatch(/border-left-color:\s*var\(--console-guard\)/);
+    fixture();
+    fireEvent.click(screen.getByRole("button", { name: "Expand step 2" }));
+    const row = document.querySelector('.console-trace li[data-verdict="deny"]');
+    expect(row.querySelector("details").open).toBe(true);
+  });
+
+  test("generic actors use the registry and a supplied graph keeps its domain wording", () => {
+    fixture();
+    expect(screen.getByRole("button", { name: "Agent: show details" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("tp-node-agent")).getByRole("button")).toHaveTextContent("Agent");
+    expect(screen.getByTestId("tp-node-agent").getAttribute("data-role")).toBe("The AI agent. It plans the call and asks the back end to run a tool for the customer.");
+    expect(screen.queryByRole("button", { name: "Personal agent: show details" })).toBeNull();
+    fixture({ run: { hops: [...hops, { n: 3, from: "agent", to: "api", kind: "poppy-session-call", verdict: "ok", title: "Call" }], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock" }, graph: { nodes: [{ id: "browser" }, { id: "agent" }, { id: "api" }], edges: [] } });
+    expect(screen.getByRole("button", { name: "Resource server: show details" })).toBeInTheDocument();
+    cleanup();
+    fixture({ graph: { nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "Refund specialist", sub: "Acting for the customer" }, { id: "idp", label: "Sign-in service" }, { id: "api", label: "Orders service" }], edges: [] } });
+    expect(screen.getByRole("button", { name: "Customer: show details" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refund specialist: show details" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("tp-node-agent")).getByText("Acting for the customer")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Orders service: show details" })).toBeInTheDocument();
+  });
+  test("the token pop-out forwards the run's expected actor", () => {
+    const tokenHops = [{ ...hops[0], response: { body: { access_token: TOKEN } } }];
+    const expectAct = vi.fn(() => true);
+    fixture({ run: { hops: tokenHops, shown: tokenHops, live: { shown: tokenHops, done: true, playing: false }, selected: null, onSelect: vi.fn(), JsonView: Json, expectAct, mode: "real" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pop out token 1" }));
+    expect(within(screen.getByRole("dialog")).getByTestId("tokens-detail-act")).toHaveTextContent("No act claim: this token should name the agent acting for the user, and it does not.");
+    expect(expectAct).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String), raw: TOKEN }));
   });
 });
 
@@ -296,7 +476,8 @@ describe("required Console teaching", () => {
     expect(f.onAsk).not.toHaveBeenCalled(); // Free typing uses this composer's existing Send engine only.
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "My own request" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(ask).toHaveBeenCalledExactlyOnceWith("My own request");
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith("My own request");
     expect(screen.getByTestId("composer-input")).toHaveValue("");
   });
 
@@ -310,8 +491,10 @@ describe("required Console teaching", () => {
     expect(screen.getByText("Understand the APIs")).toBeInTheDocument();
     expect(document.querySelector(".console-api-guide").open).toBe(false);
     fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(fill).toHaveBeenCalledExactlyOnceWith("Where is my order?");
-    expect(f.onAsk).toHaveBeenCalledExactlyOnceWith("Where is my order?");
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(fill).toHaveBeenCalledWith("Where is my order?");
+    expect(f.onAsk).toHaveBeenCalledTimes(1);
+    expect(f.onAsk).toHaveBeenCalledWith("Where is my order?");
     expect(fill.mock.invocationCallOrder[0]).toBeLessThan(f.onAsk.mock.invocationCallOrder[0]);
     expect(screen.getByTestId("composer-input")).toHaveValue("Where is my order?");
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "Type my own request" } });
@@ -322,26 +505,106 @@ describe("required Console teaching", () => {
 describe("Console route placement", () => {
   test("repeated or supplied phone operations retain automatic collision-avoiding placement", () => {
     const steps = [{ n: 1, kind: "poppy-discovery" }, { n: 2, kind: "poppy-session-call" }, { n: 3, kind: "poppy-session-call" }];
-    const first = phoneLabelAt(steps[1], steps);
-    const second = phoneLabelAt(steps[2], steps);
+    const first = phoneLabelAt(steps[1], steps, false, true);
+    const second = phoneLabelAt(steps[2], steps, false, true);
     expect(first).toBeUndefined();
     expect(second).toBeUndefined();
-    expect(phoneLabelAt(steps[1], steps, true)).toBeUndefined();
+    expect(phoneLabelAt(steps[1], steps, true, true)).toBeUndefined();
+    expect(phoneLabelAt(steps[0], steps, false, true)).toEqual({ x: 286, y: 74 });
+    expect(phoneLabelAt(steps[0], steps)).toBeUndefined();
+  });
+
+  test("Poppy-only phone detours and actor names are opt-in; generic two-actor routes do not change", () => {
+    const reply = { n: 1, kind: "agent-reply", from: "agent", to: "browser" };
+    const signIn = { n: 2, kind: "redirect-sign-in", from: "browser", to: "idp" };
+    expect(consoleRoute(reply, true, [reply], true)).toEqual({ s: "l", t: "r", straight: true });
+    const ordinary = [{ n: 1, kind: "request", from: "agent", to: "browser" }, reply];
+    expect(consoleRoute(reply, true, ordinary, true)).toEqual({ s: "l", t: "r", straight: true }); // Existing named route ordering wins.
+    expect(consoleRoute(reply, true, [reply], true, true)).toEqual({ s: "t", t: "t", sag: 68 });
+    expect(consoleRoute(signIn, true, [signIn], true, true)).toEqual({ s: "l", t: "l", sag: 72 });
+    // Canonical already had these named routes; the flag adds the phone detours, not a new generic map.
+    const named = [
+      { hop: { n: 3, kind: "poppy-session-call", from: "agent", to: "api" }, route: { s: "r", t: "r", sag: 16 } },
+      { hop: { n: 4, kind: "par", from: "agent", to: "idp" }, route: { s: "l", t: "r", straight: true } },
+    ];
+    for (const { hop, route } of named) {
+      expect(consoleRoute(hop, true, [hop], true)).toEqual(route);
+      expect(consoleRoute(hop, true, [hop], true, true)).toEqual(route);
+    }
+    expect(consoleRoute(reply, true, [reply, signIn], true, true)).toEqual({ s: "t", t: "t", sag: 68 });
+    expect(consoleRoute(ordinary[1], true, ordinary, true)).toEqual({ s: "l", t: "r", straight: true });
+    expect(consoleRoute(ordinary[1], true, ordinary, true, true)).toEqual({ s: "t", t: "t", sag: 68 });
+    expect(consoleRoute(signIn, true, [reply, signIn], true, true)).toEqual({ s: "l", t: "l", sag: 72 });
+    const generic = [
+      { n: 1, kind: "request", from: "agent", to: "api" },
+      { n: 2, kind: "response", from: "api", to: "agent" },
+      { n: 3, kind: "request", from: "agent", to: "api" },
+      { n: 4, kind: "response", from: "api", to: "agent" },
+    ];
+    for (const steps of [generic, generic.map((hop, index) => ({ ...hop, n: index + 11 }))]) {
+      const before = steps.map((hop) => consoleRoute(hop, true, steps));
+      expect(steps.map((hop) => consoleRoute(hop, true, steps, false, true))).toEqual(before);
+      expect(new Set(before.map((route) => `${route.s}>${route.t}:${route.sag}`)).size).toBe(4);
+    }
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    expect(css).toMatch(/\.console-intro__head \{\s*grid-area: intro;/);
+    expect(css).toMatch(/\.console-journey \{\s*grid-area: journey;/);
+    expect(css).toMatch(/\.console-summary \{\s*grid-area: summary;/);
+    expect(css).toMatch(/\.console-api-guide \{\s*grid-area: guide;/);
+  });
+
+  test("Poppy's actor captions and phone detours require the ConsoleViews opt-in", () => {
+    const steps = [
+      { n: 1, kind: "prompt", from: "browser", to: "agent", title: "Ask" },
+      { n: 2, kind: "redirect-sign-in", from: "browser", to: "idp", title: "Sign in" },
+      { n: 3, kind: "agent-reply", from: "agent", to: "browser", title: "Answer" },
+    ];
+    const run = { hops: steps, shown: steps, live: { shown: steps, done: true, playing: false }, JsonView: Json, mode: "mock" };
+    media.compact = true;
+    media.phone = true;
+    fixture({ run });
+    expect(screen.getByRole("button", { name: "Browser: show details" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "You: show details" })).toBeNull();
+    expect(screen.getByTestId("console-edges").textContent).not.toContain("h3:s-t>t-t:68");
+    cleanup();
+    fixture({ run, poppyFlow: true });
+    expect(screen.getAllByTestId("dk-label-h3")[0]).toHaveTextContent("Answer");
+    expect(phoneLabelAt(steps[2], steps, false, true)).toEqual({ x: 130, y: -58 });
+    expect(screen.getByRole("button", { name: "You: show details" })).toBeInTheDocument();
+    expect(screen.getByTestId("tp-node-agent")).toHaveAttribute("data-role", "Poppy · your agent");
+    expect(screen.getByTestId("console-edges").textContent).toContain("h2:s-l>t-l:72");
+    expect(screen.getByTestId("console-edges").textContent).toContain("h3:s-t>t-t:68");
+  });
+
+  test("a desktop contract keeps the whole teaching intro compact without hiding any copy", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const compact = css.match(/@media \(min-width: 1101px\) \{([\s\S]*?)\n\}/)?.[1] || "";
+    expect(compact).toContain('grid-template-areas: "intro intro" "journey journey" "summary guide"');
+    expect(compact).toContain("grid-template-columns: minmax(0, 1fr) minmax(300px, .75fr)");
+    expect(compact).toContain(".console-journey { grid-area: journey; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 8px; }");
+    expect(compact).toContain("font-size: 24px");
+    expect(compact).toContain(".console-summary, .console-api-guide { align-self: start; margin: 0; border: 0; padding: 0; }");
+    expect(css).not.toMatch(/\.console-journey span\s*\{[^}]*display:\s*none/);
   });
 });
 
 describe("Console flow, details and adjustable working widths", () => {
-  test("the approved request-flow geometry makes the personal agent central and signing-in a secondary row", () => {
-    expect(compactConsoleLayout(["browser", "agent", "idp", "api"])).toEqual({
+  test("Poppy's approved request-flow geometry requires the opt-in; defaults stay balanced", () => {
+    const cast = ["browser", "agent", "idp", "api"];
+    expect(compactConsoleLayout(cast, false, false, true)).toEqual({
       browser: { x: 0, y: 0 }, agent: { x: 300, y: 0 }, api: { x: 600, y: 0 }, idp: { x: 225, y: 170 },
+    });
+    expect(compactConsoleLayout(cast)).toEqual({
+      browser: { x: 0, y: 0 }, agent: { x: 240, y: 0 }, idp: { x: 480, y: 0 }, api: { x: 720, y: 0 },
     });
   });
 
-  test("the Personal agent's expanded passport stays readable instead of inheriting the collapsed actor width", () => {
+  test("the expanded agent passport stays readable instead of inheriting the collapsed actor width", () => {
     fixture();
-    fireEvent.click(screen.getByRole("button", { name: "Personal agent: show details" }));
     const actor = screen.getByTestId("tp-node-agent");
+    fireEvent.click(within(actor).getByRole("button", { name: "Agent: show details" }));
     expect(actor).toHaveClass("dk-open");
+    expect(actor.getAttribute("data-role")).toBe("The AI agent. It plans the call and asks the back end to run a tool for the customer.");
     expect(actor).toContainElement(screen.getByTestId("node-passport"));
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
     const selector = ".console-diagram .tp-node[data-console=\"true\"].dk-open";
@@ -371,6 +634,41 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(within(legend).queryByText("Approval / waiting")).toBeNull();
   });
 
+  test("generic compact runs keep short labels and distinct measured request/response corridors", () => {
+    const steps = [
+      { n: 1, kind: "request", from: "agent", to: "mcp", title: "MCP client sends MCP server an MCP message", label: "initialize" },
+      { n: 2, kind: "response", from: "mcp", to: "agent", title: "MCP server answers MCP client", label: "Response" },
+      { n: 3, kind: "request", from: "agent", to: "mcp", title: "MCP client sends MCP server an MCP message", label: "tools/list" },
+      { n: 4, kind: "response", from: "mcp", to: "agent", title: "MCP server answers MCP client", label: "Response" },
+      { n: 5, kind: "request", from: "agent", to: "mcp", title: "MCP client sends MCP server an MCP message", label: "tools/call" },
+      { n: 6, kind: "response", from: "mcp", to: "agent", title: "MCP server answers MCP client", label: "Response" },
+    ];
+    expect(steps.map((hop) => diagramCaption(hop, true))).toEqual(["initialize", "Response", "tools/list", "Response", "tools/call", "Response"]);
+    expect(diagramCaption({ kind: "sign-in", title: "Consent", label: "alex.morgan lets concierge-agent act for them" })).toBe("Consent");
+    expect(diagramCaption({ kind: "request", title: "A meaningful fallback" })).toBe("A meaningful fallback");
+    expect(diagramCaption({ kind: "prompt", title: "A long prompt title", label: "Not used" })).toBe("Ask");
+    const drawnBeforeSixth = steps.slice(0, 5);
+    const routes = steps.map((hop) => consoleRoute(hop, true, steps.slice(0, hop.n)));
+    expect(new Set(routes.map((route) => `${route.s}>${route.t}:${route.sag}`)).size).toBe(steps.length);
+    // Cloned hops never depend on object identity; an unrevealed seventh hop cannot alter geometry.
+    steps.forEach((hop, i) => expect(consoleRoute({ ...hop }, true, [...drawnBeforeSixth, hop])).toEqual(routes[i]));
+    expect(consoleRoute(steps[4], true, drawnBeforeSixth)).toEqual(routes[4]);
+    const poppy = { n: 1, kind: "poppy-session-call", from: "agent", to: "api", title: "Signed call" };
+    expect(consoleRoute(poppy, true, [poppy], false, true)).toEqual({ s: "r", t: "r", sag: 60 });
+    for (const route of routes) {
+      expect(route.straight).not.toBe(true);
+      expect(compactRouteClear(route, { x: 0, y: 0 }, { x: 200, y: 0 }, { width: 150, height: 58.25 }, [{ x: 0, y: 0 }, { x: 200, y: 0 }])).toBe(true);
+    }
+    expect(consoleRoute({ kind: "request", from: "agent", to: "api" }, true, [])).toBeNull();
+    expect(consoleRoute({ kind: "prompt", from: "browser", to: "agent" }, true, [])).toEqual({ s: "r", t: "l", straight: true });
+    fixture({ graph: {
+      nodes: [{ id: "agent", label: "Acme agent" }, { id: "mcp", label: "Domain server" }],
+      edges: [{ source: "agent", target: "mcp", id: "h1" }],
+    }, run: fixtureRun({ hops: [steps[0]], shown: [steps[0]] }) });
+    expect(screen.getByTestId("dk-label-h1")).toHaveTextContent("MCP client sends MCP server an MCP message");
+    expect(screen.getByTestId("dk-label-h1")).not.toHaveTextContent("initialize");
+  });
+
   test("a phone reflows Poppy's four actors into two aligned rows with bounded call corridors", () => {
     media.compact = true;
     media.phone = true;
@@ -383,8 +681,8 @@ describe("Console flow, details and adjustable working widths", () => {
       { n: 6, kind: "poppy-session-call", from: "agent", to: "api", verdict: "ok", title: "Signed call" },
       { n: 7, kind: "agent-reply", from: "agent", to: "browser", verdict: "ok", title: "Answer" },
     ];
-    fixture({ run: { hops: steps, shown: steps, live: { shown: steps, done: true, playing: false }, selected: null, onSelect: vi.fn(), JsonView: Json, mode: "mock" } });
-    expect(compactConsoleLayout(["browser", "agent", "idp", "api"], true, true)).toEqual({
+    fixture({ poppyFlow: true, run: { hops: steps, shown: steps, live: { shown: steps, done: true, playing: false }, selected: null, onSelect: vi.fn(), JsonView: Json, mode: "mock" } });
+    expect(compactConsoleLayout(["browser", "agent", "idp", "api"], true, true, true)).toEqual({
       browser: { x: 0, y: 0 }, agent: { x: 140, y: 0 }, idp: { x: 0, y: 150 }, api: { x: 140, y: 150 },
     });
     expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0");
@@ -393,37 +691,41 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(screen.getByTestId("console-nodes")).toHaveTextContent("api:140,150");
     expect(screen.getByTestId("console-edges")).toHaveTextContent("h2:s-r>t-r:16");
     expect(screen.getByTestId("console-edges")).toHaveTextContent("h6:s-r>t-r:24");
-    expect(screen.getByTestId("console-edges")).toHaveTextContent("h7:s-l>t-r:0");
+    expect(screen.getByTestId("console-edges")).toHaveTextContent("h7:s-t>t-t:68");
     expect(screen.queryByTestId("inherited-zoom-controls")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Fit View" })).toHaveLength(1);
-    const geometry = compactConsoleLayout(["browser", "agent", "idp", "api"], true, true);
-    const tablet = compactConsoleLayout(["browser", "agent", "idp", "api"], true, false);
+    const geometry = compactConsoleLayout(["browser", "agent", "idp", "api"], true, true, true);
+    const tablet = compactConsoleLayout(["browser", "agent", "idp", "api"], true, false, true);
     expect(tablet).toEqual({
       browser: { x: 0, y: 0 }, agent: { x: 200, y: 0 }, idp: { x: 0, y: 150 }, api: { x: 200, y: 150 },
     });
     for (const stepsToCheck of [steps, steps.map((step) => ({ ...step, n: step.n + 7 }))]) {
       for (const hop of stepsToCheck) {
-        const route = consoleRoute(hop, true, stepsToCheck) || { s: "r", t: "l" };
-        const actors = Object.values(tablet);
-        const at = (name) => ({ ...tablet[name], width: 150, height: 58.25 });
-        expect(compactRouteClear(route, at(hop.from), at(hop.to), { width: 150, height: 58.25 }, actors), `${hop.kind} must miss every actor`).toBe(true);
+        const route = consoleRoute(hop, true, stepsToCheck, true, true) || { s: "r", t: "l" };
+        const actors = Object.values(geometry).map((point) => ({ ...point, width: 140, height: 58.25 }));
+        const at = (name) => ({ ...geometry[name], width: 140, height: 58.25 });
+        expect(compactRouteClear(route, at(hop.from), at(hop.to), { width: 140, height: 58.25 }, actors), `${hop.kind} must miss every phone actor`).toBe(true);
       }
     }
     // The full seven-route loop above rejects route interiors crossing any actor, including
     // unrelated cards and bent endpoints that bounding-box-only fitting would miss.
-    expect(compactRouteClear(consoleRoute({ kind: "code-exchange", from: "agent", to: "idp" }, true), tablet.agent, tablet.idp, { width: 150, height: 58.25 }, Object.values(tablet)), "the direct Token corridor is clear").toBe(true);
+    const atTablet = (name) => ({ ...tablet[name], width: 150, height: 58.25 });
+    expect(compactRouteClear(consoleRoute({ kind: "code-exchange", from: "agent", to: "idp" }, true), atTablet("agent"), atTablet("idp"), { width: 150, height: 58.25 }, Object.values(tablet).map((point) => ({ ...point, width: 150, height: 58.25 }))), "the direct Token corridor is clear").toBe(true);
     expect(consoleRoute({ kind: "prompt", from: "browser", to: "agent" }, true)).toEqual({ s: "r", t: "l", straight: true });
     expect(consoleRoute({ kind: "agent-reply", from: "agent", to: "browser" }, true)).toEqual({ s: "l", t: "r", straight: true });
     expect(consoleRoute({ kind: "par", from: "agent", to: "idp" }, true)).toEqual({ s: "l", t: "r", straight: true });
     expect(consoleRoute({ kind: "code-exchange", from: "agent", to: "idp" }, true, steps)).toEqual({ s: "l", t: "t", straight: true });
   });
 
-  test("the diagram starts tall enough for its secondary row and remains manually resizable", () => {
+  test("the desktop diagram and Chat leave room for the composer while narrower views retain reading space", () => {
+    fixture();
+    expect(screen.getByRole("separator", { name: "Diagram height" })).toHaveAttribute("aria-valuenow", "280");
+    expect(document.querySelector(".console-grid").style.getPropertyValue("--console-workspace-height")).toBe("420px");
+    media.compact = true;
+    cleanup();
     fixture();
     expect(screen.getByRole("separator", { name: "Diagram height" })).toHaveAttribute("aria-valuenow", "360");
-    media.compact = true;
-    fixture();
-    expect(screen.getAllByRole("separator", { name: "Diagram height" })[1]).toHaveAttribute("aria-valuenow", "360");
+    expect(screen.getByRole("separator", { name: "Resize Agent activity height" })).toHaveAttribute("aria-valuenow", "600");
   });
 
   test("an unchanged initial measurement still applies the first desktop template", () => {
@@ -639,34 +941,39 @@ describe("Console flow, details and adjustable working widths", () => {
     const grid = document.querySelector(".console-grid");
     const trace = screen.getByRole("separator", { name: "Resize Agent activity height" });
     const tokens = screen.getByRole("separator", { name: "Resize Active Tokens height" });
-    expect(trace).toHaveAttribute("aria-valuenow", "600");
+    expect(trace).toHaveAttribute("aria-valuenow", "420");
     fireEvent.keyDown(trace, { key: "ArrowDown" });
-    expect(trace).toHaveAttribute("aria-valuenow", "640");
-    expect(grid.style.getPropertyValue("--console-row-height")).toBe("640px");
-    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("640px");
-    expect(screen.getByRole("region", { name: "Active Tokens" }).style.getPropertyValue("--console-panel-height")).toBe("600px");
-    expect(localStorage.getItem("agentRun.console-height:/console-test/:Agent activity")).toBe("640");
+    expect(trace).toHaveAttribute("aria-valuenow", "460");
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("460px");
+    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("460px");
+    expect(screen.getByRole("region", { name: "Active Tokens" }).style.getPropertyValue("--console-panel-height")).toBe("420px");
+    expect(localStorage.getItem("agentRun.console-height:/console-test/:Agent activity")).toBe("460");
     fireEvent.keyDown(tokens, { key: "End" });
     expect(tokens).toHaveAttribute("aria-valuenow", "900");
     expect(grid.style.getPropertyValue("--console-row-height")).toBe("900px");
     fireEvent.keyDown(tokens, { key: "Home" });
     expect(tokens).toHaveAttribute("aria-valuenow", "200");
-    expect(grid.style.getPropertyValue("--console-row-height")).toBe("640px");
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("460px");
     expect(screen.getByRole("region", { name: "Active Tokens" }).style.getPropertyValue("--console-panel-height")).toBe("200px");
-    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("640px");
+    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("460px");
     trace.setPointerCapture = vi.fn();
     fireEvent(trace, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientY: 100 }));
     fireEvent(window, new MouseEvent("pointermove", { bubbles: true, clientY: 180 }));
     fireEvent.pointerUp(window);
-    expect(trace).toHaveAttribute("aria-valuenow", "720");
-    expect(grid.style.getPropertyValue("--console-row-height")).toBe("720px");
-    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("720px");
+    expect(trace).toHaveAttribute("aria-valuenow", "540");
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("540px");
+    expect(screen.getByRole("region", { name: "Agent activity" }).style.getPropertyValue("--console-panel-height")).toBe("540px");
     expect(screen.getByRole("region", { name: "Active Tokens" }).style.getPropertyValue("--console-panel-height")).toBe("200px");
+    fireEvent.doubleClick(trace);
+    expect(trace).toHaveAttribute("aria-valuenow", "420");
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("420px");
+    fireEvent.keyDown(trace, { key: "ArrowDown", shiftKey: true });
+    expect(trace).toHaveAttribute("aria-valuenow", "500");
     fireEvent.click(screen.getByRole("button", { name: "Collapse Agent activity" }));
     expect(trace).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByTestId("one-agent")).toBeInTheDocument();
     fireEvent.keyDown(trace, { key: "ArrowDown" });
-    expect(trace).toHaveAttribute("aria-valuenow", "720");
+    expect(trace).toHaveAttribute("aria-valuenow", "500");
     fireEvent.click(screen.getByRole("button", { name: "Collapse Active Tokens" }));
     expect(grid.style.getPropertyValue("--console-row-height")).toBe("44px");
     expect(screen.getByRole("region", { name: "Agent activity" }).getAttribute("data-collapsed")).toBe("true");
@@ -676,11 +983,56 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(f.onAsk).not.toHaveBeenCalled();
   });
 
-  test("the Console dock cannot hide Jump to latest behind overflow or a fixed maximum height", () => {
+  test("oversized parked content scrolls inside a bounded dock without clipping Send or Jump to latest", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const workspace = css.match(/^\.console-grid \{([^}]*)\}/m)?.[1] || "";
+    expect(workspace).toMatch(/height: var\(--console-workspace-height, var\(--console-row-height, 600px\)\)/);
     const rule = css.match(/\.console-view \[data-flow="console"\] \.agentcol__dock \{([^}]*)\}/)?.[1] || "";
-    expect(rule).toMatch(/(?:^|;)\s*max-height:\s*none\s*;/);
-    expect(rule).toMatch(/(?:^|;)\s*overflow:\s*visible\s*;/);
+    const body = css.match(/\.console-view \[data-flow="console"\] \.agentcol__body \{([^}]*)\}/)?.[1] || "";
+    const parked = css.match(/\.console-view \[data-flow="console"\] \.agentcol__beat, \.console-view \[data-flow="console"\] \.agentcol__panel \{([^}]*)\}/)?.[1] || "";
+    // A fixed 600/520px Chat cannot admit intrinsic 1300px dock content. Its children scroll;
+    // the dock itself does not hide the absolutely anchored jump pill.
+    expect(rule).toMatch(/display: flex/);
+    expect(rule).toMatch(/flex: 0 1 auto/);
+    expect(rule).toMatch(/max-height: calc\(min\(50dvh, var\(--console-workspace-height, var\(--console-row-height, 37\.5rem\)\) - 10rem\)\)/);
+    expect(rule).toMatch(/overflow: visible/);
+    expect(body).toMatch(/flex: 1 0 10rem/);
+    expect(body).toMatch(/min-height: 10rem/);
+    expect(parked).toMatch(/flex: 0 1 auto/);
+    expect(parked).toMatch(/min-height: 0/);
+    expect(parked).toMatch(/max-height: calc\(100dvh - 16rem\)/);
+    expect(parked).toMatch(/overflow-y: auto/);
+  });
+
+  test("small or collapsed evidence leaves Chat and saved evidence sizes independently usable", () => {
+    localStorage.setItem("agentRun.console-height:/console-test/:Agent activity", "200");
+    localStorage.setItem("agentRun.console-height:/console-test/:Active Tokens", "200");
+    fixture();
+    const grid = document.querySelector(".console-grid");
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("200px");
+    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("420px");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Agent activity" }));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Active Tokens" }));
+    expect(grid.style.getPropertyValue("--console-row-height")).toBe("44px");
+    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("420px");
+    for (const name of ["Agent activity", "Active Tokens"]) {
+      expect(screen.getByRole("region", { name })).toHaveAttribute("data-collapsed", "true");
+    }
+    expect(screen.getByTestId("one-agent")).toBeInTheDocument();
+    expect(screen.getByLabelText("Persistent draft")).toBeInTheDocument();
+    cleanup();
+    localStorage.setItem("agentRun.console-height:/console-test/:Agent activity", "700");
+    fixture();
+    expect(document.querySelector(".console-grid").style.getPropertyValue("--console-workspace-height")).toBe("700px");
+  });
+
+  test("stacked Chat grows around a tall embedded approval instead of overflowing the next panel", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const stacked = css.slice(css.indexOf("@media (max-width: 1100px) {"), css.indexOf("/* Actor surfaces stay opaque"));
+    const chat = stacked.match(/\.console-chat \{([^}]*)\}/)?.[1] || "";
+    expect(chat).toMatch(/(?:^|;)\s*height:\s*auto\s*;/);
+    expect(chat).toMatch(/(?:^|;)\s*min-height:\s*520px\s*;/);
+    expect(chat).not.toMatch(/(?:^|;)\s*height:\s*520px\s*;/);
   });
 
   test("stacked evidence retains its own useful height instead of collapsing to the shared row minimum", () => {
@@ -699,7 +1051,7 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(document.querySelector(".console-grid").style.getPropertyValue("--console-row-height")).toBe("44px");
     for (const panel of [trace, tokens]) {
       expect(panel).toHaveAttribute("data-collapsed", "true");
-      expect(panel.style.getPropertyValue("--console-panel-height")).toBe("600px");
+      expect(panel.style.getPropertyValue("--console-panel-height")).toBe("420px");
     }
   });
 
@@ -707,11 +1059,11 @@ describe("Console flow, details and adjustable working widths", () => {
     const f = fixture();
     const agent = screen.getByTestId("one-agent");
     const height = screen.getByRole("separator", { name: "Diagram height" });
-    expect(screen.getByTestId("console-diagram-canvas").style.height).toBe("360px");
+    expect(screen.getByTestId("console-diagram-canvas").style.height).toBe("280px");
     fireEvent.keyDown(height, { key: "ArrowUp" });
-    expect(height).toHaveAttribute("aria-valuenow", "320");
+    expect(height).toHaveAttribute("aria-valuenow", "240");
     fireEvent.keyDown(height, { key: "ArrowDown" });
-    expect(height).toHaveAttribute("aria-valuenow", "360");
+    expect(height).toHaveAttribute("aria-valuenow", "280");
     fireEvent.keyDown(height, { key: "End" });
     expect(height).toHaveAttribute("aria-valuenow", "720");
     fireEvent.keyDown(height, { key: "Home" });
@@ -809,8 +1161,8 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(screen.getByTestId("dk-label-h4")).toHaveTextContent("Signed call");
     expect(screen.getByTestId("console-nodes")).toHaveTextContent("browser:0,0");
     expect(screen.getByTestId("console-nodes")).toHaveTextContent("agent:200,0");
-    expect(screen.getByTestId("console-nodes")).toHaveTextContent("idp:0,150");
-    expect(screen.getByTestId("console-nodes")).toHaveTextContent("api:200,150");
+    expect(screen.getByTestId("console-nodes")).toHaveTextContent("idp:200,170");
+    expect(screen.getByTestId("console-nodes")).toHaveTextContent("api:0,170");
   });
 
   test("inline Trace keeps request and response independently disclosed; its pop-out keeps full evidence", () => {
@@ -993,6 +1345,18 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
       expect(y * viewport.zoom + viewport.y).toBeGreaterThanOrEqual(-0.01);
       expect(y * viewport.zoom + viewport.y).toBeLessThanOrEqual(250.01);
     }
+  });
+
+  test("the diagram legend consumes its own row instead of pushing the renderer below the canvas", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const container = css.match(/\.console-diagram__canvas\s*\{([^}]+)\}/)?.[1];
+    const child = css.match(/\.console-diagram__canvas\s*>\s*\.tp-canvas\s*\{([^}]+)\}/)?.[1];
+    const phone = css.match(/@media \(max-width: 600px\)\s*\{([\s\S]*)/)?.[1];
+    expect(container).toContain("display: grid");
+    expect(container).toContain("grid-template-rows: auto minmax(0, 1fr)");
+    expect(child).toContain("height: auto");
+    expect(child).toContain("min-height: 0");
+    expect(phone).not.toContain('.console-diagram .tp-canvas[data-compact="true"] { height: 100%; }');
   });
 
   test("a supported short Console canvas still fits every painted actor and route", async () => {
@@ -1236,6 +1600,139 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(within(dialog).queryByRole("cell", { name: /^casey$/ })).toBeNull();
   });
 
+  test.each(["mock", "real"])("a %s preset publishes the controlled fill before the existing composer callback without a Send double", (mode) => {
+    const dispatch = vi.fn();
+    function Host() {
+      const [draft, setDraft] = useState("");
+      const ask = (text) => { dispatch(text); setDraft(""); };
+      return <ConsoleViews labId={`/peer-${mode}/`} prompts={prompts} run={fixtureRun({ mode })} onFill={setDraft} onAsk={ask}
+        agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => ask(draft) }} />} />;
+    }
+    render(<Host />);
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(prompts[0].text);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "peer input" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    expect(dispatch).toHaveBeenLastCalledWith("peer input");
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(dispatch).toHaveBeenLastCalledWith(prompts[0].text);
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    expect(dispatch).toHaveBeenCalledTimes(4); // not a blank or stale-DOM second send
+  });
+
+  test("a preset overrides a peer composer draft before its direct text engine dispatches", () => {
+    const dispatch = vi.fn();
+    function Host() {
+      const [draft, setDraft] = useState("earlier typed text");
+      const ask = (text) => { dispatch(text); setDraft(""); };
+      return <ConsoleViews labId="/first-preset/" prompts={prompts} run={fixtureRun()} onFill={setDraft} onAsk={ask}
+        agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => ask(draft) }} />} />;
+    }
+    render(<Host />);
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(prompts[0].text);
+  });
+
+  test.each(["mock", "real"])("a %s preset sends once per available press across view switching and remount", (mode) => {
+    const f = fixture({ run: fixtureRun({ mode }), details: <main><AgentSlot /></main> });
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(f.onAsk).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    f.result.rerender(<ConsoleViews {...f} busy />);
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(f.onAsk).toHaveBeenCalledTimes(1);
+    f.result.rerender(<ConsoleViews {...f} />);
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    f.result.unmount();
+    fixture({ run: fixtureRun({ mode }) });
+    expect(screen.getByTestId("console-prompt-order")).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("a partially revealed tokenless run does not claim that the whole run carries no tokens", () => {
+    fixture({ run: fixtureRun({ shown: [hops[0]] }) });
+    expect(screen.getByTestId("tokens-empty")).not.toHaveTextContent("This run carries no tokens.");
+  });
+
+  test("an optional supply of no prompts, shell or layout does not prevent rendering", () => {
+    fixture({ prompts: undefined, shellBar: undefined, layoutProps: undefined });
+    expect(screen.getByTestId("console-no-prompts")).toBeInTheDocument();
+  });
+
+  // This copy exists beside ConsoleViews after ordinary single-kit vendoring.
+  const readmeTest = existsSync(join(dirname(fileURLToPath(import.meta.url)), "README.md")) ? test : test.skip;
+  readmeTest("the vendored README supplies TopMenu's structured mode control and forwards expectAct to its run", () => {
+    const readme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "README.md"), "utf8");
+    expect(readme).toContain("mode: { value: mode, onChange: onModeChange }");
+    expect(readme).toContain("runKey, JsonView, mode, expectAct");
+  });
+
+  test("the token pop-out uses the lab's act expectation", () => {
+    fixture({ run: fixtureRun({ selected: hops[1], expectAct: () => true }) });
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    fireEvent.click(screen.getByRole("button", { name: "Pop out token 1" }));
+    expect(within(screen.getByRole("dialog")).getByTestId("token-act-1")).toHaveAttribute("data-state", "missing");
+  });
+
+  test("a self-hop refusal and its diagram state name the same actual node", () => {
+    const self = { ...hops[1], n: 1, from: "mcp", to: "mcp", title: "Tool call refused" };
+    fixture({ run: fixtureRun({ hops: [self], shown: [self] }) });
+    expect(screen.getByTestId("console-refusal")).toHaveTextContent("Refused at mcp");
+    expect(screen.getByTestId("console-nodes")).toHaveTextContent(/mcp:[^:]+:deny:refused/);
+  });
+
+  test("a refusal on a self-hop is reported as refused, never as Run complete", () => {
+    const run = [
+      { n: 1, from: "agent", to: "gateway", verdict: "ok" },
+      { n: 2, from: "gateway", to: "gateway", verdict: "deny", title: "Policy check" },
+      { n: 3, from: "gateway", to: "agent", verdict: "ok" },
+    ];
+    const progress = runProgress({ hops: run, shown: run });
+    expect(progress.state).toBe("refused");
+    expect(progress.status).toBe("Run stopped at step 1 of 2");
+  });
+
+  test("the Details wrapper around the agent adds no box of its own", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    expect(css).toMatch(/^\.console-agent--standard \{ display: contents; \}/m);
+  });
+
+  test("a later revealed hop never reclassifies an earlier refusal as Run complete", () => {
+    const initial = [hops[0], hops[1], { ...hops[0], n: 3, verdict: "ok", title: "Report recorded" }];
+    for (const verdict of ["deny", "error"]) {
+      const sequence = initial.map((hop, i) => i === 1 ? { ...hop, verdict } : hop);
+      fixture({ run: fixtureRun({ hops: sequence, shown: sequence }) });
+      expect(screen.getByTestId("console-progress-status")).not.toHaveTextContent("Run complete");
+      expect(screen.getByTestId("console-progress-status")).toHaveTextContent("Refused");
+      cleanup();
+    }
+  });
+
+  test("Console actor defaults come from the neutral actor registry, not a specific lab", () => {
+    fixture({ run: fixtureRun({ hops: [hops[0], { ...hops[1], verdict: "ok" }] }) });
+    expect(screen.getByRole("button", { name: "Agent: show details" })).toHaveTextContent("Agent");
+    expect(screen.queryByRole("button", { name: /Poppy|Personal agent|Company API/ })).toBeNull();
+  });
+
+  test("a supplied graph keeps its precise neutral actor names and descriptions", () => {
+    fixture({ graph: {
+      nodes: [{ id: "browser", label: "Customer" }, { id: "agent", label: "Acme travel agent" }, { id: "api", label: "Booking service" }],
+      edges: [{ source: "browser", target: "agent", id: "h1" }, { source: "agent", target: "api", id: "h2" }],
+    } });
+    expect(screen.getByRole("button", { name: "Acme travel agent: show details" })).toBeInTheDocument();
+    expect(screen.queryByText("Poppy · your agent")).toBeNull();
+  });
+
   test("a lab-wired composer Step advances the supplied reveal exactly once and never sends", () => {
     expect(nextConsoleStep({ hops, live: { done: false, playing: false, paused: true, index: 0, shown: [hops[0]], stepForward: () => {} } })).toBe(true);
     expect(nextConsoleStep({ hops: [...hops, { ...hops[0], n: 3, verdict: "skip" }, { ...hops[1], n: 4, verdict: "ok" }], live: { done: false, playing: false, shown: [...hops, { n: 3, verdict: "skip" }], stepForward: () => {} } })).toBe(true);
@@ -1279,17 +1776,29 @@ describe("empty, error and narrow-view contracts", () => {
     expect(screen.queryByText(TOKEN)).toBeNull();
   });
 });
-test("wiring keeps every pinned Console source byte-identical, with current hashes and honest docs", async () => {
+// This comparison belongs to the canonical mirror. Downstream copies are independent
+// standalones: their own pin suite checks the copied bytes against agent-run.sha256,
+// and they have no sibling shared/ source tree for this test to read.
+const canonicalRoot = join(process.cwd(), "../..", "shared/agent-run");
+const canonicalCopy = existsSync(join(canonicalRoot, "ConsoleViews.jsx"))
+  && existsSync(join(process.cwd(), "../..", "test/agent-ui-mocks-vendored.test.mjs"));
+(canonicalCopy ? test : test.skip)("wiring keeps every pinned Console source byte-identical, with current hashes and honest docs", async () => {
   const crypto = await import("node:crypto");
   const sha = (path) => crypto.createHash("sha256").update(readFileSync(path)).digest("hex");
-  const source = (name) => join(process.cwd(), "../..", "shared/agent-run", name);
-  for (const name of ["AgentSlot.jsx", "ConsoleFlow.jsx", "ConsoleViews.jsx", "ConsoleViews.test.jsx", "console.css", "useConsoleWidths.js"]) {
+  const source = (name) => join(canonicalRoot, name);
+  const changed = ["AgentColumn.jsx", "AgentSlot.jsx", "ConsoleFlow.jsx", "ConsoleViews.jsx", "ConsoleViews.test.jsx", "FullScreen.jsx", "TopologyView.jsx", "console.css", "fullScreen.test.jsx", "useConsoleWidths.js"];
+  for (const name of changed) {
     expect(sha(source(name)), `${name} copy`).toBe(sha(join(process.cwd(), "src/agent-run", name)));
   }
+  const pinned = new Set();
   for (const line of readFileSync(source("agent-run.sha256"), "utf8").split("\n")) {
     const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
-    if (match) expect(sha(source(match[2])), match[2]).toBe(match[1]);
+    if (match) {
+      pinned.add(match[2]);
+      expect(sha(source(match[2])), match[2]).toBe(match[1]);
+    }
   }
+  for (const name of changed) expect(pinned.has(name), `${name} remains pinned`).toBe(true);
   const mock = readFileSync(join(process.cwd(), "src/mocks/ConsoleMock.jsx"), "utf8");
   expect(mock).toContain("flowControls={liveControl}");
   expect(mock).not.toContain("verdict: \"held\"");

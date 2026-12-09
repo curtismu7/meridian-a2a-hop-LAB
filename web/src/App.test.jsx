@@ -355,6 +355,25 @@ describe('App', () => {
     expect(screen.queryByTestId('turn')).not.toBeInTheDocument()
   })
 
+  it('does not let an older overlapping Reset clear newer Step-through state', async () => {
+    const resets = []
+    api.reset.mockImplementation(() => new Promise((resolve) => resets.push(resolve)))
+    api.run.mockResolvedValue({ status: 200, body: { ok: true, status: 200, response: { access_token: 'educational-token' } } })
+    render(<App />)
+    activeClick('nav-steps')
+    await screen.findByTestId('send-sign-in')
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
+    await act(async () => { await Promise.resolve() })
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledTimes(2))
+    await act(async () => { resets[1]({ status: 200, body: { ok: true } }); await Promise.resolve() })
+    fireEvent.click(screen.getByTestId('send-sign-in'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done'))
+    await act(async () => { resets[0]({ status: 200, body: { ok: true } }); await Promise.resolve() })
+    expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done')
+  })
+
   it('keeps the expanded captured-token panel inside the walkthrough grid', async () => {
     api.steps.mockResolvedValue({ status: 200, body: { steps: [{ id: 'delegation-chain', n: 7, title: 'Delegation chain', actors: [], blurb: 'Compare the chain', refusals: [], request: {} }] } })
     api.captured.mockResolvedValue({ status: 200, body: { tokens: [{ hop: 2, label: 'External agent', raw: 'educational-raw-token', decoded: { sub: 'jordan', act: { sub: 'external-agent' } }, changed: [] }] } })

@@ -32,7 +32,7 @@ import { clearChat } from "./chatResume";
 //   picker     { heading, label, groups: [{ label, items: [{ id, text, title?, testId?, onPick }] }] }   "What to type" as a drop-down (owner amendment 2) above
 //              the composer, one <optgroup> per group (e.g. "Runs here" / "Opens its own app"). By default choosing an option calls onPick() (it sends, like a chip click).
 //              Opt-in fillInput: true puts the words in the composer's input, where the visitor sees them land, then submits that form
-//              (owner 2026-12-08: fill and send); editing or clearing the input first calls the send off, and onPick() is not called. In either mode the select returns to its heading
+//              (owner 2026-12-08: fill and send); add picker.fillOnly: true to keep that draft unsent. Editing or clearing the input first calls the send off, and onPick() is not called. In either mode the select returns to its heading
 //              and the composer gets focus. Locked while the agent works. A prompt already used reads "· tried".
 //   foot       node                                  the lab's own footer (replaces chips), e.g. a "no demo pack yet" note
 //   composer   { kind: "chat", onSubmit(text), running, maxLength, placeholder }          free text + Send (uncontrolled; Enter or Send)
@@ -41,7 +41,7 @@ import { clearChat } from "./chatResume";
 //              { kind: "run", onSubmit(), running, disabled, disabledReason, label }      one Run button (testers and tools with no agent); say WHY it is off in disabledReason
 //   composer.multiLine  opt-in three-row textarea beside Send; Enter sends, Shift+Enter adds a newline (default one-line input)
 //   composer.inputId  the input's id (default "composer-input"); give each column its own when a page has two
-//   composer.pickerRef  receives { fill(text) }; picker.fillInput calls it, putting a chosen prompt in the input and then sending it
+//   composer.pickerRef  receives { fill(text, fillOnly) }; picker.fillInput calls it, putting a chosen prompt in the input and then sending it
 //   onStartOver, denyHeld, heldAt   Start over (criterion 25); AgentRunLayout's props win. See AgentRunLayout.jsx.
 //   renderTurn(turn, { showSteps, thinking, stepsNode, mark })  a lab's own turn (kit round 6): the column decides, the turn only draws.
 //              showSteps  "Show each step" is on; thinking  this turn is still working (its run pending or still being revealed): hold the
@@ -140,18 +140,22 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
   const [pos, setPos] = useState(null); // null: a fresh draft; a number: the prompt from history being shown
   const draft = useRef("");
   const form = useRef(null);
+  const fillOnly = useRef(false); // the chosen pick's own mode; console presets use the ordinary auto-send fill
   const [picked, setPicked] = useState(null); // a picked prompt waiting in the input to be sent
   const shown = composer.value !== undefined ? composer.value : own;
   useEffect(() => {
     if (picked === null) return undefined;
     if (shown !== picked) { setPicked(null); return undefined; }
-    // The form's own submit: the same path, and the same blocks, as Send.
-    const timer = setTimeout(() => { setPicked(null); form.current?.requestSubmit(); }, PICK_SEND_MS);
+    // fillOnly is the explicit editable-draft opt-out; ordinary fillInput still uses Send's path and blocks.
+    const timer = setTimeout(() => { setPicked(null); if (!fillOnly.current) form.current?.requestSubmit(); }, PICK_SEND_MS);
     return () => clearTimeout(timer);
   }, [picked, shown]);
   useEffect(() => {
     if (!composer.pickerRef) return undefined;
-    composer.pickerRef.current = { fill(value) { setPos(null); draft.current = value; setText(value); setPicked(value); } };
+    composer.pickerRef.current = {
+      fill(value, keepDraft = false) { fillOnly.current = keepDraft; setPos(null); draft.current = value; setText(value); setPicked(value); },
+      clear() { setPos(null); setPicked(null); setText(""); },
+    };
     return () => { composer.pickerRef.current = null; };
   });
   const own_ = useRef(null);
@@ -346,7 +350,8 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
   // The column starts OPEN (standard §1 criterion 20 and the approved mock). Only the visitor's own fold or unfold is remembered
   // per lab: a hold, Answer or Story opens the column for now and leaves that choice as it was.
   const [ownFold, setOwnFold] = useState(() => readPref(foldKey, (v) => v === "true" || v === "false", "false") === "true");
-  const folded = Boolean(foldContext.folded ?? controlledFold ?? ownFold) && !floating && !inWindow; // fold only while docked
+  // Console cannot offer Details' fold rail; show the persistent chat there without overwriting the Details preference.
+  const folded = Boolean(foldContext.folded ?? controlledFold ?? ownFold) && pl?.view !== "console" && !floating && !inWindow; // fold only while docked
   const focusFold = useRef(false);
   const setFolded = (next, remember = true) => {
     const value = typeof next === "function" ? next(folded) : next;
@@ -538,7 +543,7 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
     // A picker is before the composer, so on the very first pick its effect has not published
     // the setter yet. Controlled composers already have onChange; fall back to the DOM setter,
     // including React's value tracker and a real input event.
-    if (fillPicker.current) fillPicker.current.fill(text);
+    if (fillPicker.current) fillPicker.current.fill(text, picker?.fillOnly);
     else if (composer?.onChange) composer.onChange(text);
     else if (inputRef.current) {
       const proto = Object.getPrototypeOf(inputRef.current);
@@ -565,7 +570,7 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
   const heldAtName = foldContext.heldAt ?? ownHeldAt;
   const modalWhy = (inWindow && pl?.modalReason) || "";
   const soWhy = typeof startOverFn !== "function" ? "Start over is not available in this lab. Use Reset the lab in the header."
-    : modalWhy || (!turns.length ? "Nothing to start over yet. Run a prompt first." : "");
+    : modalWhy; // Top Menu Reset also clears an unsent draft before the first turn.
   const soHint = useId();
   const [soSaid, setSoSaid] = useState("");
   const [soNote, setSoNote] = useState("");
@@ -619,6 +624,7 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
     if (!afterFail) setSoNote("");
     generation.current += 1;
     clearChat(labId); // criterion 29.9: the stored chat goes with the conversation
+    fillPicker.current?.clear(); // clear the composer's state, not only its controlled DOM value
     startOverFn({ generation: generation.current, story: storyOn });
     setSoSaid((said) => (said === "Started over" ? "Started over." : "Started over"));
     inputRef.current?.focus({ preventScroll: true });

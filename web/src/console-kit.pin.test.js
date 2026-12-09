@@ -5,7 +5,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { afterAll, describe, expect, it } from 'vitest'
 
-const COMMIT = '7ef5533a29f9798fa8d3698edda88f6a36294c36'
+const COMMIT = '8241392c8c0f0657167cf495f2872c9dbca4a7e9'
 const META = path.resolve(process.cwd(), '..', '..', 'AI-DEMO-Standalone')
 const WORK = path.resolve(process.cwd(), '..')
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')

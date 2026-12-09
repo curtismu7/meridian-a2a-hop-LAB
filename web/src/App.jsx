@@ -193,8 +193,9 @@ export default function App() {
   }
 
   async function startOver() {
+    const generation = ++evidenceGenerationRef.current
     await api.reset()
-    evidenceGenerationRef.current += 1
+    if (generation !== evidenceGenerationRef.current) return
     consoleEvidenceRef.current = null
     setState({})
     setTokens([])
