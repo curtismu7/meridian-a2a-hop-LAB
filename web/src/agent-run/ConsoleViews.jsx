@@ -1,4 +1,4 @@
-import { Children, isValidElement, useCallback, useEffect, useMemo, useState } from "react";
+import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import ShellBar from "../top-menu/ShellBar.jsx";
 import { AgentSlotProvider, AgentSlot } from "./AgentSlot";
@@ -119,6 +119,11 @@ function ConsoleIntro({ intro }) {
 
 function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run, graph, intro, poppyFlow = false, usedPrompts = [] }) {
   const hops = run?.hops || [];
+  // An explicit error outranks residual hops from the previous request; explicit false means evidence is deferred.
+  // Hide prepared diagram/evidence until that request succeeds; legacy consumers supply neither field.
+  const evidenceFailed = run?.error != null && run.error !== false && run.error !== "";
+  const evidencePending = !evidenceFailed && run?.evidenceReady === false;
+  const evidenceUnavailable = evidenceFailed || evidencePending;
   const firePreset = (text) => {
     if (busy || held) return;
     // onAsk is the lab's existing deduped compose callback: it commits this draft and dispatches once.
@@ -143,7 +148,7 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
   const shownIds = new Set(shown.filter(Boolean).map((h) => h.n));
   const shownKey = [...shownIds].join(",");
   // Only the diagram sees the full run, for its grey future-edge geometry. Evidence can never outrun the reveal.
-  const evidenceHops = hops.filter((h) => shownIds.has(h.n));
+  const evidenceHops = evidenceUnavailable ? [] : hops.filter((h) => shownIds.has(h.n));
   const refusal = refusalOf(evidenceHops);
   const selectedHop = expanded?.kind === "trace" ? evidenceHops.find((h) => h.n === expanded.id) : null;
   const selectedToken = expanded?.kind === "token" ? tokensOf(evidenceHops).find((t) => t.idx === expanded.idx) : null;
@@ -159,7 +164,7 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
     const next = tokenTokens.find((t) => t.seen.some((s) => s.n === n));
     if (next) setExpanded({ kind: "token", idx: next.idx });
   };
-  useEffect(() => { setTraceExpanded(null); setExpanded(null); }, [run?.runKey]);
+  useEffect(() => { setTraceExpanded(null); setExpanded(null); }, [run?.runKey, evidenceUnavailable]);
   useEffect(() => {
     if (traceExpanded != null && !shownIds.has(traceExpanded)) setTraceExpanded(null);
     if (expanded?.kind === "trace" && !shownIds.has(expanded.id)) setExpanded(null);
@@ -177,7 +182,13 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
     ...(prompts.some((p) => !p.category) ? [{ category: "", items: prompts.filter((p) => !p.category) }] : []),
     ...(category ? [{ category, items: prompts.filter((p) => p.category === category) }] : []),
   ];
-  const tokenCount = tokensOf(evidenceHops).length;
+  // Never represent either unavailable state as zero tokens.
+  const tokenCount = evidenceUnavailable ? null : tokensOf(evidenceHops).length;
+  const evidenceError = evidenceFailed ? (typeof run.error === "string" ? run.error : run.error?.message || "The run evidence could not be loaded.") : "";
+  const evidenceState = (pendingText) => evidenceFailed ? <div className="console-evidence-state" role="alert" data-testid="console-evidence-error">
+    <p>Run evidence is unavailable: {evidenceError}. No token claims are inferred.</p>
+    {typeof run.retry === "function" && <button type="button" className="console-retry" onClick={run.retry}>Try evidence again</button>}
+  </div> : <p className="console-empty console-evidence-state" role="status" aria-label="Loading prepared evidence" data-testid="evidence-pending">{pendingText}</p>;
   const used = new Set(usedPrompts.map(norm));
   const explain = typeof intro?.step === "function" ? intro.step : () => null;
   const hasDiagram = hops.length > 0 || Boolean(graph?.nodes?.length);
@@ -189,11 +200,11 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
       <section className="console-diagram console-card" aria-label="Request flow">
         <h2 className="console-label">How your agent works</h2>
         {refusal && <p className="console-refusal" role="status" data-testid="console-refusal"><strong>Refused at {refusal.hop.to}</strong>: {refusal.reason}</p>}
-        {!!hops.length && (() => { const p = runProgress({ hops, shown }); return <p className="sr-only" role="status" data-testid="console-progress-status" data-state={p.state}>{p.accessible}</p>; })()}
+        {!!hops.length && !evidenceUnavailable && (() => { const p = runProgress({ hops, shown, decision: run?.decision }); return <p className="sr-only" role="status" data-testid="console-progress-status" data-state={p.state}>{p.accessible}</p>; })()}
         <div className="console-diagram__canvas" data-testid="console-diagram-canvas" data-empty={!hops.length ? "true" : undefined} style={{ height: diagram.height }}>
-          {hasDiagram ? <TopologyView hops={hops} shown={shown} selected={run?.selected} onSelect={select} graph={graph} JsonView={run?.JsonView} runKey={run?.runKey} futureEdges fitRoutes poppyFlow={poppyFlow} explain={intro?.node} /> : null}
+          {hasDiagram && !evidenceUnavailable ? <TopologyView hops={hops} shown={shown} selected={run?.selected} onSelect={select} graph={graph} JsonView={run?.JsonView} runKey={run?.runKey} futureEdges fitRoutes poppyFlow={poppyFlow} explain={intro?.node} /> : evidenceUnavailable ? evidenceState("Reading the run’s evidence. The request flow will appear when it is ready.") : null}
         </div>
-        {!hops.length && <p className="console-empty" data-testid="console-empty-run">Ask the agent a question. Only the steps the run actually reports will appear here.</p>}
+        {!hops.length && !evidenceUnavailable && <p className="console-empty" data-testid="console-empty-run">Ask the agent a question. Only the steps the run actually reports will appear here.</p>}
         <div className="console-diagram__resize" role="separator" tabIndex={0} aria-label="Diagram height" aria-orientation="horizontal" aria-valuemin={160} aria-valuemax={720} aria-valuenow={diagram.height} aria-valuetext={`${diagram.height} pixel diagram height`} title="Drag or use arrow keys to resize the diagram" onKeyDown={diagram.onKeyDown} onPointerDown={diagram.onPointerDown}><span aria-hidden="true" /></div>
       </section>
       <section className="console-grid console-card" ref={sizing.grid} style={sizing.wide ? { gridTemplateColumns: sizing.template, "--console-row-height": `${rowHeight}px`, "--console-workspace-height": `${workspaceHeight}px` } : { "--console-row-height": `${rowHeight}px`, "--console-workspace-height": `${workspaceHeight}px` }} data-seven-tracks={sizing.wide ? "" : undefined} aria-label="Agent run console">
@@ -220,7 +231,7 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
         <EvidencePanel name="Agent activity" className="console-trace" collapsed={traceCollapsed} onToggle={() => setTraceCollapsed((value) => !value)} height={traceHeight.height}>{(collapsed, toggle, bodyId) => <>
           <h2 className="console-label"><span className="console-label__title">Agent activity</span>{toggle}</h2>
           {!collapsed && <div id={bodyId} className="console-panel-body">
-            {!shown.length ? <p className="console-empty">No trace entries yet. The run’s own requests and responses appear here.</p> : (
+            {evidenceUnavailable ? evidenceState("Reading the run’s evidence. Activity will appear when it is ready.") : !shown.length ? <p className="console-empty">No trace entries yet. The run’s own requests and responses appear here.</p> : (
               <ol className="console-trace__list">{shown.filter(Boolean).map((h) => <TraceEntry key={h.n} hop={h} hops={evidenceHops} expanded={traceExpanded === h.n} onExpand={(n) => { setTraceExpanded(n); if (n != null) select(n); }} onPop={() => setExpanded({ kind: "trace", id: h.n })} JsonView={run?.JsonView} labId={labId} explanation={explain(h)} />)}</ol>
             )}
           </div>}
@@ -228,9 +239,9 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
         </>}</EvidencePanel>
         {sizing.handles.evidence && <div {...sizing.handles.evidence}><span /></div>}
         <EvidencePanel name="Active Tokens" className="console-tokens" collapsed={tokensCollapsed} onToggle={() => setTokensCollapsed((value) => !value)} height={tokensHeight.height}>{(collapsed, toggle, bodyId) => <>
-          <h2 className="console-label"><span className="console-label__title">Token chain</span><span className="console-count" aria-label={`${tokenCount} active tokens`}>{tokenCount}</span>{run?.mode === "mock" && <span>MOCK</span>}{toggle}</h2>
+          <h2 className="console-label"><span className="console-label__title">Token chain</span><span className="console-count" aria-label={tokenCount == null ? "Active token count unavailable" : `${tokenCount} active tokens`}>{tokenCount ?? "—"}</span>{run?.mode === "mock" && <span>MOCK</span>}{toggle}</h2>
           {!collapsed && <div id={bodyId} className="console-panel-body">
-            {!tokenCount ? <p className="console-empty" data-testid="tokens-empty">{evidenceHops.length ? "No tokens in the revealed entries yet." : hops.length ? "No token is visible yet. Reveal a step that carries one." : "No token has been carried yet. Nothing is fabricated for an empty run."}</p> : (
+            {evidenceUnavailable ? evidenceState("Reading run evidence. Active tokens will appear when they are ready.") : !tokenCount ? <p className="console-empty" data-testid="tokens-empty">{evidenceHops.length ? "No tokens in the revealed entries yet." : hops.length ? "No token is visible yet. Reveal a step that carries one." : "No token has been carried yet. Nothing is fabricated for an empty run."}</p> : (
               <ol className="console-token__list">{tokensOf(evidenceHops).map((token) => <ConsolidatedToken key={token.id} token={token} mode={run?.mode} JsonView={run?.JsonView} onPop={() => selectTokenId(token.id)} />)}</ol>
             )}
           </div>}
@@ -252,7 +263,10 @@ function ownsLayout(root) {
 // One lab element, one ShellBar, one agent host. Only Console and Details move that host; neither view
 // owns an AgentColumn. No Classic destination, Story controller or pop-up story wiring belongs here.
 // run: { hops (all reported), shown (revealed), live (the lab's useRevealedHops), selected, onSelect,
-//        runKey, JsonView, expectAct, mode: "mock" | "real" }. Everything is derived from the existing run.
+//        runKey, JsonView, expectAct, mode: "mock" | "real", evidenceReady, error, retry, decision }.
+// evidenceReady: false reports deferred evidence; error reports a failed request; retry optionally re-requests it.
+// An optional run.decision (outcome/decision/status string) distinguishes a passing test's expected
+// refusal from the run's outcome. Hop evidence still retains the actual refusal.
 export default function ConsoleViews(props) {
   const { details } = props;
   if (details && typeof details !== "function" && ownsLayout(details)) throw new Error("ConsoleViews element details must wrap <AgentSlot />, not own an AgentRunLayout");
@@ -287,7 +301,7 @@ function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, onFill, onAsk, s
     {view !== "details" && <ViewSwitch sheet={sheet} label="Show details" onSwitch={() => go("details")} title="Today’s agent and evidence page, same conversation" />}
   </>;
   const extra = useMemo(() => ({ node: <>{ownNode}{switches()}</>, sheet: <>{ownSheet}{switches(true)}</> }), [ownNode, ownSheet, view, go]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (externalHeader) onViewChange?.(view, extra); }, [externalHeader, onViewChange, view, extra]);
+  useLayoutEffect(() => { if (externalHeader) onViewChange?.(view, extra); }, [externalHeader, onViewChange, view, extra]);
   const layout = <AgentRunLayout {...layoutProps} labId={layoutProps.labId ?? labId} view={view} evidence={view === "details" ? layoutProps.evidence : null} agent={placedAgent} />;
   return <ConsumerViewContext.Provider value={{ view, consumer: false, skin: "details" }}>
     <AgentSlotProvider value={attach}>

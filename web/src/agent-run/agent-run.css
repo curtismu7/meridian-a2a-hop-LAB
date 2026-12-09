@@ -454,6 +454,8 @@ body.agentcol-resizing { cursor: col-resize; user-select: none; }
 body.agentcol-dragging { user-select: none; }
 .agentcol-split, .agentcol-slot { display: none; }
 @media (min-width: 900px) {
+  .work { flex-wrap: nowrap; }
+  .evcol { flex: 1 1 0; }
   .agentcol-fold, .agentcol-away { position: sticky; top: var(--s-4); }
   .work[data-agent-place="dock"] .agentcol__head { cursor: grab; touch-action: none; }
   .agentcol__head button { cursor: pointer; }

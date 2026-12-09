@@ -168,6 +168,14 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     expect(JSON.parse(sessionStorage.getItem("agentRun.console:/console-test/"))).toBe("console");
   });
 
+  test("the shared external Console host compacts its phone header without lab ShellBar CSS", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    expect(css).toMatch(/@media \(max-width: 600px\)[\s\S]*\.console-host--console > \.shell-bar\s*\{[^}]*min-height:\s*36px;/);
+    expect(css).toMatch(/\.console-host--console > \.shell-bar \.shell-brand,\s*\.console-host--console > \.shell-bar \.shell-bar__nav\s*\{\s*display:\s*none;\s*\}/);
+    expect(css).toMatch(/\.console-host--console > \.shell-bar \.top-menu\s*\{[^}]*margin-left:\s*auto;/);
+    expect(css).toMatch(/\.console-host--console > \.shell-bar \.top-menu__row\s*\{\s*justify-content:\s*flex-end;\s*\}/);
+  });
+
   test("an external shell preserves its own controls and never nests its emitted destination switches", async () => {
     function ExternalShell() {
       const [current, setCurrent] = useState({ view: "console", extra: null });

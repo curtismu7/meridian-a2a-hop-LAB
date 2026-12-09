@@ -61,6 +61,24 @@ const crosses = (a, b, c, size) => {
   }
   return false;
 };
+// Console request corridors, not additional evidence records. Three or more operations
+// on one directed route share an arrow; its caption lists only revealed operations.
+export function groupConsoleRoutes(hops) {
+  const groups = new Map();
+  const unique = hops.map((hop, i) => ({ h: hop, i })).filter(({ h }) => h.from !== h.to && h.verdict !== "skip");
+  for (const { h } of unique) {
+    const key = `${h.from}>${h.to}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+  return unique.flatMap((entry) => {
+    const members = groups.get(`${entry.h.from}>${entry.h.to}`);
+    if (members.length < 3) return [entry];
+    if (members[0] !== entry.h) return [];
+    return [{ ...entry, groupHops: members }];
+  });
+}
+
 export function routeArrows(steps, pos, size = { width: 190, height: 56 }) {
   const straight = new Set();
   const detours = new Map();
@@ -245,7 +263,7 @@ export function graphWithRunHops(graph, hops) {
 
 function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges = false, fitRoutes = false, poppyFlow = false, explain = null }) {
   const [open, setOpen] = useState(null);
-  const supplied = Boolean(graph);
+  const suppliedGraph = Boolean(graph);
   const flow = useReactFlow();
   const canvasRoot = useRef(null);
   const fitSequence = useRef(0);
@@ -259,7 +277,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     if (options.nodes) return flow.fitView(options);
     if (canvasRoot.current) canvasRoot.current.dataset.fit = "false";
     return (async () => {
-      if (supplied) return compactSuppliedGraph(flow, canvasRoot.current, options);
+      if (suppliedGraph) return compactSuppliedGraph(flow, canvasRoot.current, options);
       await flow.fitView({ padding: 0.12, duration: 0, maxZoom: 1, minZoom: CONSOLE_FIT_ZOOM });
       const expectedPaths = routeCount.current;
       const key = routeKey.current;
@@ -268,7 +286,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
       if (canvasRoot.current && isCurrent()) canvasRoot.current.dataset.fit = String(fitted);
       return fitted;
     })();
-  }, [fitRoutes, flow.fitView, flow, supplied, compact, phone]);
+  }, [fitRoutes, flow.fitView, flow, suppliedGraph, compact, phone]);
   const canvas = useContainerFit(fit);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const cast = useMemo(() => actorsIn(hops), [hops]);
@@ -358,7 +376,8 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     // The label is read from the current graph: the node state is kept across runs with the same boxes, and the names can differ.
     data: { ...node.data, id: node.id, explanation: explain?.(node.id), accessibleLabel: g.nodes.find((n) => n.id === node.id)?.label ?? node.data.accessibleLabel, label: (fitRoutes ? consoleActorLabel(node.id, ranReal(hops, node.id), Boolean(graph), poppyFlow) : null) ?? g.nodes.find((n) => n.id === node.id)?.label ?? actorOf(node.id, ranReal(hops, node.id)).label, console: fitRoutes ? "true" : undefined, sub: fitRoutes ? (Array.isArray(g.nodes.find((n) => n.id === node.id)?.sub) ? g.nodes.find((n) => n.id === node.id).sub.join(" · ") : g.nodes.find((n) => n.id === node.id)?.sub) ?? consoleActorRole(node.id, poppyFlow) : undefined, lane: laneStroke(node.id), laneName: laneOf(node.id), on: !!sel && (sel.from === node.id || sel.to === node.id), state: deniedAt === node.id ? "deny" : !reached.has(node.id) ? "idle" : undefined, refused: deniedAt === node.id, main: fitRoutes && node.id === "agent", endpoint: fitRoutes && ["api", "mcp", "llm"].includes(node.id), toggle: () => setOpen((o) => (o === node.id ? null : node.id)), passport: node.id === open ? boxPassport(passportGraph, node.id) : null, JsonView },
   }));
-  const drawn = futureEdges ? steps.map((h, i) => ({ h, i })) : steps.map((h, i) => ({ h, i })).filter(({ h }) => seenSet.has(h.n));
+  const grouped = fitRoutes && !graph ? groupConsoleRoutes(hops) : null;
+  const drawn = grouped || (futureEdges ? steps.map((h, i) => ({ h, i })) : steps.map((h, i) => ({ h, i })).filter(({ h }) => seenSet.has(h.n)));
   const drawnForLayout = futureEdges ? steps.filter((h) => seenSet.has(h.n)) : drawn.map(({ h }) => h);
   drawnCount.current = drawnForLayout.length;
   // React Flow can measure a box's connection points before the box is laid out and then never again, and an arrow to a box with no measured
@@ -376,20 +395,35 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     // neighbour's side or detour when it appears (the browser moves, returns and later calls share pairs).
     return (fitRoutes && consoleRoute(h, compact, steps, phone, poppyFlow)) || routeArrows(drawn.slice(0, k + 1).map(({ h: step }) => step), livePositions)[k];
   });
-  const edges = drawn.map(({ h }, k) => {
+  const edges = drawn.map(({ h, groupHops }, k) => {
     const { s: a, t: b, sag, straight } = routes[k];
-    const revealed = !futureEdges || seenSet.has(h.n);
-    const now = revealed && nowN === h.n;
-    const stroke = fitRoutes ? consoleStroke(h, compact) : stepStroke(h);
+    const members = groupHops || [h];
+    const revealed = !futureEdges || members.some((hop) => seenSet.has(hop.n));
+    const shownMembers = futureEdges ? members.filter((hop) => seenSet.has(hop.n)) : members;
+    const shownRefusal = shownMembers.find((hop) => ["deny", "error"].includes(hop.verdict));
+    const shownHold = shownMembers.find((hop) => ["held", "obligation"].includes(hop.verdict));
+    const visualHop = shownRefusal || (!shownMembers.length ? h : shownHold || h);
+    const now = revealed && members.some((hop) => nowN === hop.n);
+    const stroke = fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop);
     return {
       // Console shows unrevealed geometry in the neutral idle colour; only a revealed hop can be lit, selected or refused.
       id: `h${h.n}`, source: h.from, target: h.to, sourceHandle: `s-${a}`, targetHandle: `t-${b}`, type: "arrow", animated: now && !reduced,
-      className: `tp-edge${fitRoutes ? " tp-edge--console" : ""}${now ? " tp-edge--now" : ""}${!revealed ? " tp-edge--future" : ""}${revealed && (h.verdict === "deny" || h.verdict === "error") ? " tp-edge--deny" : ""}${revealed && (h.verdict === "held" || h.verdict === "obligation") ? " tp-edge--warn" : ""}`,
+      className: `tp-edge${fitRoutes ? " tp-edge--console" : ""}${now ? " tp-edge--now" : ""}${!revealed ? " tp-edge--future" : ""}${shownRefusal ? " tp-edge--deny" : ""}${!shownRefusal && shownHold ? " tp-edge--warn" : ""}`,
       style: { "--lane": revealed ? stroke : "var(--console-unused-edge)" }, data: { sag, straight },
       markerEnd: { type: MarkerType.ArrowClosed, color: revealed ? stroke : "var(--console-unused-edge)" },
     };
   });
-  const labels = drawn.map(({ h, i }, k) => ({ id: `h${h.n}`, text: futureEdges && !seenSet.has(h.n) ? "" : fitRoutes ? diagramCaption(h, shortHopLabels) : `${h.n}. ${h.title}`, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || seenSet.has(h.n)) && nowN === h.n, dim: futureEdges && !seenSet.has(h.n), style: { "--lane": futureEdges && !seenSet.has(h.n) ? "var(--console-unused-edge)" : fitRoutes ? consoleStroke(h, compact) : stepStroke(h) }, at: phone && fitRoutes ? phoneLabelAt(h, steps, hasSuppliedPositions, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 }));
+  const labels = drawn.map(({ h, i, groupHops }, k) => {
+    const revealedHops = (groupHops || [h]).filter((hop) => seenSet.has(hop.n));
+    const shownHops = futureEdges ? revealedHops : (groupHops || [h]);
+    const repeated = groupHops?.length > 1;
+    const captions = [...new Set(shownHops.map((hop) => diagramCaption(hop, shortHopLabels)))];
+    const commonKind = shownHops.length > 2 && new Set(shownHops.map((hop) => hop.kind)).size === 1;
+    const summary = captions.length === 1 && commonKind && shownHops[0].kind === "request" ? `${shownHops.length} calls` : captions.length === 1 && commonKind && shownHops[0].kind === "response" ? `${shownHops.length} responses` : captions.join(" / ");
+    const text = !shownHops.length ? "" : repeated ? `${summary} · steps ${shownHops.map((hop) => hop.n).join(", ")}` : fitRoutes ? diagramCaption(h, shortHopLabels) : `${h.n}. ${h.title}`;
+    const visualHop = shownHops.find((hop) => ["deny", "error"].includes(hop.verdict)) || shownHops.find((hop) => ["held", "obligation"].includes(hop.verdict)) || h;
+    return { id: `h${h.n}`, text, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || revealedHops.length > 0) && (groupHops || [h]).some((hop) => nowN === hop.n), dim: futureEdges && !revealedHops.length, style: { "--lane": futureEdges && !revealedHops.length ? "var(--console-unused-edge)" : fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop) }, at: phone && fitRoutes && !repeated ? phoneLabelAt(h, steps, hasSuppliedPositions, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 };
+  });
   const actions = useMemo(() => ({
     open: (id) => setOpen(id), close: () => setOpen(null),
     link: (id) => { const u = new URL(window.location.href); u.searchParams.set("box", id); return u.toString(); },
@@ -457,7 +491,8 @@ export async function fitConsoleRoutes(flow, root, options = {}) {
     if (geometry && geometry.every((entry) => entry && (entry.width || entry.height))) {
       const current = JSON.stringify(geometry);
       if (current === snapshot) {
-        const { viewport, fits = true } = routeViewport(flow, root, geometry, options);
+        const control = root.querySelector(".tp-reset-panel")?.getBoundingClientRect();
+        const { viewport, fits = true } = routeViewport(flow, root, geometry, { ...options, control });
         if (!viewport) return false;
         await flow.setViewport(viewport, { duration: options.duration ?? 0 });
         return fits && !(options.isCurrent && !options.isCurrent());
@@ -582,15 +617,33 @@ function routeViewport(flow, root, svgBoxes, options) {
   const maxX = Math.max(...boxes.map((b) => b.x + b.width)), maxY = Math.max(...boxes.map((b) => b.y + b.height));
   // Preserve full fractional measurements: rounding a node can turn a contained fit into a clipped card.
   const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  const fixedControl = options.control?.width && options.control?.height ? {
+    top: options.control.top - rootRect.top + options.control.height,
+    right: root.clientWidth - (options.control.right - rootRect.left),
+  } : null;
   const minZoom = options.minZoom ?? CONSOLE_FIT_ZOOM;
   const padding = options.padding ?? 0.12;
-  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, 1, padding);
+  // Reserve the control's fixed screen rectangle with asymmetric padding. Graph
+  // fitting must not paint an actor under Reset at the minimum zoom.
+  const insets = fixedControl ? {
+    top: Math.max(root.clientHeight * padding, fixedControl.top),
+    right: root.clientWidth * padding,
+    bottom: root.clientHeight * padding,
+    left: root.clientWidth * padding,
+  } : null;
+
+  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, 1, insets || padding);
   const nextZoom = Math.min(1, Math.max(minZoom, proposed.zoom));
   const viewport = { zoom: nextZoom, x: proposed.x, y: proposed.y };
   // Center the complete route and caption bounds even if the preferred minimum clamps the zoom.
-  const fitted = getViewportForBounds(rect, root.clientWidth, root.clientHeight, nextZoom, nextZoom, padding);
+  const fitted = getViewportForBounds(rect, root.clientWidth, root.clientHeight, nextZoom, nextZoom, insets || padding);
   viewport.x = fitted.x;
   viewport.y = fitted.y;
+  if (insets) {
+    viewport.y = Math.max(viewport.y,
+      insets.top - rect.y * nextZoom,
+      root.clientHeight - insets.bottom - (rect.y + rect.height) * nextZoom);
+  }
   if (![viewport.x, viewport.y, viewport.zoom].every(Number.isFinite)) return {};
   const fits = proposed.zoom >= minZoom;
   return { viewport, fits };

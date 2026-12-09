@@ -101,7 +101,9 @@ return <ConsoleViews labId={LAB_ID} busy={busy}
   agent={agent}
   shellBar={{ brand, mode: { value: mode, onChange: onModeChange }, onReset, theme, fontSize }}
   run={{ hops, shown: live.shown, live, selected, onSelect: setSelected,
-    runKey, JsonView, mode, expectAct }} /* mode is the actual /api/info mode, "mock" or "real" */
+    runKey, JsonView, mode, expectAct, evidenceReady, error, retry: loadEvidence }}
+  /* mode is the actual /api/info mode, "mock" or "real". Optional evidenceReady: false
+     defers prepared evidence; error names a failed evidence request and retry re-requests it. */
   layoutProps={{ labId: LAB_ID, onStartOver, denyHeld, heldAt,
     evidence: <EvidenceColumn hops={hops} shown={live.shown} flowControls={live}
       selected={selected} onSelect={setSelected} JsonView={Json} /* all five views, Decision */ /> }}

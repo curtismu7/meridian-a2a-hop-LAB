@@ -400,6 +400,14 @@
   .console-dialog, .console-modal-scrim { animation: none; }
 }
 @media (max-width: 600px) {
+  /* A lab using externalHeader owns the one ShellBar; Console emits its destinations
+     into it. Preserve the phone menu without a second large brand/navigation row. */
+  .console-host--console > .shell-bar { min-height: 36px; border-bottom: 1px solid var(--border); }
+  .console-host--console > .shell-bar .shell-brand,
+  .console-host--console > .shell-bar .shell-bar__nav { display: none; }
+  .console-host--console > .shell-bar .shell-bar__in { min-height: 36px; justify-content: flex-end; padding: 2px 0; }
+  .console-host--console > .shell-bar .top-menu { flex: 0 0 auto; margin-left: auto; }
+  .console-host--console > .shell-bar .top-menu__row { justify-content: flex-end; }
   .console-view { padding: 6px 10px; }
   .console-diagram .tp-node[data-console="true"] { min-width: 124px; max-width: 150px; padding: 4px 6px; }
   .console-diagram .tp-node[data-console="true"] { width: 150px; padding-left: 6px; padding-right: 6px; }
