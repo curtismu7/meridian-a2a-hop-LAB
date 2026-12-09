@@ -471,7 +471,10 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
   // the top of the turn leaves the window). Only where the column is taller than the window; nothing moves when the turn is already in view.
   // Criterion 26 (owner, 2026-12-06): not while a run is still revealing steps; the page stays put so the Evidence views beside the chat stay in view as they fill in.
   const keepInWindow = (b) => {
-    if (running.current) return;
+    // An embedded Console has a bounded local transcript and a flow-positioned
+    // dock, not the tall column's sticky dock. Moving the page here hides its
+    // introductory content after a restored run or payload-bearing resize.
+    if (running.current || b.closest('[data-flow="console"]')) return;
     const last = b.querySelector(".turn:last-child");
     const view = b.ownerDocument?.defaultView; // the agent's own window when it is popped out (criterion 24 build note)
     if (!last || !view) return;
@@ -623,9 +626,14 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
     denyFailed.current = false;
     if (!afterFail) setSoNote("");
     generation.current += 1;
+    let result;
+    try {
+      result = startOverFn({ generation: generation.current, story: storyOn });
+      if (result && typeof result.then === "function") result = await result;
+    } catch { result = false; }
+    if (result === false) return; // a failed lab reset preserves every view and its draft together
     clearChat(labId); // criterion 29.9: the stored chat goes with the conversation
     fillPicker.current?.clear(); // clear the composer's state, not only its controlled DOM value
-    startOverFn({ generation: generation.current, story: storyOn });
     setSoSaid((said) => (said === "Started over" ? "Started over." : "Started over"));
     inputRef.current?.focus({ preventScroll: true });
   };

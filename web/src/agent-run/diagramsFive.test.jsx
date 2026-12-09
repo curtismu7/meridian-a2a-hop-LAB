@@ -188,6 +188,18 @@ describe("Topology", () => {
 });
 
 describe("refits", () => {
+  it("the first observed canvas is fitted, including an actor-only supplied graph", () => {
+    vi.stubGlobal("ResizeObserver", class { constructor(cb) { this.cb = cb; } observe() { this.cb([{ contentRect: { width: 305, height: 200 } }]); } unobserve() {} disconnect() {} });
+    const fit = vi.fn();
+    function Probe() {
+      const ref = useContainerFit(fit);
+      return <div ref={(el) => { ref.current = el; if (el) { Object.defineProperty(el, "clientWidth", { value: 305 }); Object.defineProperty(el, "clientHeight", { value: 200 }); } }} />;
+    }
+    render(<Probe />);
+    expect(fit).toHaveBeenCalledOnce();
+    expect(fit.mock.calls[0][0]).toMatchObject({ maxZoom: 1, duration: 0 });
+  });
+
   it("the refit on resize, fold or full screen (useContainerFit) stays at 1:1", () => {
     let observed = null;
     vi.stubGlobal("ResizeObserver", class { constructor(cb) { observed = cb; } observe() {} unobserve() {} disconnect() {} });
@@ -200,8 +212,8 @@ describe("refits", () => {
     render(<Probe />);
     observed([{ contentRect: { width: 300, height: 200 } }]);
     observed([{ contentRect: { width: 600, height: 200 } }]);
-    expect(fit).toHaveBeenCalledTimes(1);
-    expect(fit.mock.calls[0][0].maxZoom).toBe(1);
+    expect(fit).toHaveBeenCalledTimes(2);
+    expect(fit.mock.calls[1][0].maxZoom).toBe(1);
   });
 
   it("Flow refits when a new box joins, at most 1:1, unless the visitor zoomed or panned during this run", async () => {

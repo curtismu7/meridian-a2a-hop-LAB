@@ -352,8 +352,54 @@ describe('App', () => {
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
     activeClick('nav-steps')
     activeClick('nav-agent')
+    expect(await screen.findByTestId('agent-evidence-main')).toBeVisible()
+    expect(document.querySelector('.console-host--details').querySelectorAll('.shell-bar')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
     expect(await screen.findByTestId('console-view')).toBeVisible()
     expect(screen.queryByTestId('agent-evidence-main')).not.toBeInTheDocument()
+  })
+
+  it('shows one Reset error in Console, Details and Classic', async () => {
+    api.reset.mockResolvedValue({ status: 500, body: { error: 'reset unavailable' } })
+    const view = render(<App />)
+    await screen.findByTestId('console-view')
+    for (const id of [null, 'nav-steps', 'nav-agent']) {
+      if (id === 'nav-steps') fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+      if (id) activeClick(id)
+      activeClick('reset')
+      expect(await screen.findByRole('alert')).toHaveTextContent(/reset did not complete.*preserved/i)
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+    }
+    view.unmount()
+  })
+
+  it('does not clear evidence when Reset resolves with an HTTP failure', async () => {
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, trace: [{ id: 'one', hopId: 'sign-in', status: 'completed', reason: 'sign-in completed', detail: { response: { status: 200 } } }] } })
+    api.reset.mockResolvedValue({ status: 500, body: { error: 'reset failed' } })
+    render(<App />)
+    activeClick('nav-steps')
+    expect(await screen.findByText('sign-in completed', { exact: false })).toBeInTheDocument()
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
+    expect(await screen.findByText('sign-in completed', { exact: false })).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/reset did not complete.*preserved/i)
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+  })
+
+  it('keeps all views empty when a post-reset catalog refresh fails', async () => {
+    api.consoleData.mockResolvedValueOnce({ status: 200, body: { ...empty, trace: [{ id: 'one', hopId: 'sign-in', status: 'completed', reason: 'sign-in completed', detail: { response: { status: 200 } } }] } }).mockRejectedValueOnce(new Error('catalog offline'))
+    render(<App />)
+    await screen.findByText('sign-in completed', { exact: false })
+    activeClick('nav-steps')
+    expect(await screen.findByText('sign-in completed', { exact: false })).toBeInTheDocument()
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.queryByText('sign-in completed', { exact: false })).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    activeClick('nav-agent')
+    expect(await screen.findByTestId('console-empty-run')).toBeInTheDocument()
+    expect(screen.queryByTestId('turn')).not.toBeInTheDocument()
+    expect(screen.queryByText(/preserved/i)).not.toBeInTheDocument()
   })
 
   it('resets from the actual header before the first Console turn', async () => {

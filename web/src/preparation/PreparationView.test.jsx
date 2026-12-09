@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import PreparationView, { createPreparationStore } from './PreparationView.jsx'
+import { cast } from '../cast.js'
 import { api } from '../api.js'
 
 vi.mock('../api.js', () => ({ api: { consoleData: vi.fn(), runConsolePreset: vi.fn(), run: vi.fn(), reset: vi.fn(), signInSubmit: vi.fn(), saveRecording: vi.fn() } }))
@@ -22,7 +23,7 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
 beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
-afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers() })
 
 describe('Console first preparation', () => {
   it('Details uses the six lab names and the airline brand rather than generic Mock actors or a shell acronym', async () => {
@@ -34,6 +35,14 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('starter-actor-browser')).not.toBeInTheDocument()
     expect([...document.querySelectorAll('.ev-starter__cast > li > span:last-child')].map((item) => item.textContent)).toEqual(['Jordan Ellis', 'Northbridge Agents', 'Northbridge identity issuer', 'PingAir concierge', 'PingAir payouts specialist', 'Privilege door'])
     expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
+  })
+
+  it('keeps Console usable while the catalog has not loaded', async () => {
+    api.consoleData.mockResolvedValue({ status: 200, body: { source: 'mock', hops: [], trace: [] } })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    expect(await screen.findByTestId('console-view')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toBeInTheDocument()
+    expect(document.querySelectorAll('.console-journey > li')).toHaveLength(4)
   })
 
   it('renders the lab-named request actors before a run, with Poppy explicitly disabled', async () => {
@@ -135,6 +144,8 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('restored-run-note')).toHaveAttribute('data-tone', 'info')
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).toMatch(/\[data-testid="preparation-view"\] > \[data-testid="restored-run-note"\]\[data-tone="info"\]\s*\{[^}]*display:\s*grid;[^}]*border:\s*1px solid var\(--status-info\);[^}]*background:\s*var\(--info-bg\);/s)
+    expect(css).toMatch(/@media \(max-width: 600px\)[\s\S]*\[data-testid="restored-run-note"\]\[data-tone="info"\]\s*\{[^}]*padding:\s*4px 8px;[^}]*font-size:\s*11px;/)
+    expect(css).toMatch(/@media \(max-width: 600px\)[\s\S]*\.console-host--console > \.shell-bar \.shell-brand,\s*\.console-host--console > \.shell-bar \.shell-bar__nav\s*\{\s*display:\s*none;\s*\}/)
     expect(screen.queryByTestId('turn')).not.toBeInTheDocument()
     expect(screen.queryByTestId('turn-said')).not.toBeInTheDocument()
     const preset = screen.getByTestId('console-prompt-recent-payouts')
@@ -150,11 +161,27 @@ describe('Console first preparation', () => {
 
   it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
+    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('240px')
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
-    expect(css).toMatch(/\.console-diagram__canvas\s*\{\s*min-height:\s*400px;\s*\}/)
+    expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:360|400)px/)
     for (const step of document.querySelectorAll('.console-journey > li')) expect(step.textContent.length).toBeLessThan(125)
+    expect(await screen.findByTestId('tp-node-jordan')).toHaveAttribute('data-role', 'Signs in once · Never sees a token')
+    // React Flow can mark unmeasured jsdom nodes hidden. The browser regression
+    // exercises the accessible name; this adapter assertion scopes that contract
+    // to its stable actor node rather than another stale render in this suite.
+    const jordan = await screen.findByTestId('tp-node-jordan')
+    expect(jordan.querySelector('button[aria-label="Jordan Ellis: show details"]')).toBeInTheDocument()
+  })
+
+  it('reserves a bounded phone Chat without its duplicate agent header', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('console-view')
+    const css = readFileSync('src/agent-run/console.css', 'utf8')
+    const stacked = css.match(/@media \(max-width: 1100px\) \{([\s\S]*)/)[1]
+    expect(stacked).toMatch(/\.console-grid > \.console-chat\s*\{[^}]*height:\s*160px;[^}]*min-height:\s*160px;/)
+    expect(css).toMatch(/\.console-view \[data-flow="console"\] \.agentcol__head \{ display: none; \}/)
+    expect(screen.getByTestId('agent-head')).toBeVisible()
   })
 
   it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {
@@ -252,6 +279,69 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('agent-evidence-main')).not.toBeInTheDocument()
   })
 
+  it('preserves Console and Details together when the server reset fails', async () => {
+    let rejectReset
+    const resetRef = { current: null }
+    const onReset = vi.fn().mockReturnValue(new Promise((_, reject) => { rejectReset = reject }))
+    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    api.runConsolePreset.mockResolvedValue({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
+    render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    const agent = await screen.findByTestId('agent-column')
+    fireEvent.click(screen.getByTestId('console-prompt-recent-payouts'))
+    await screen.findByTestId('turn-answer-text')
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'A draft to preserve' } })
+    expect(screen.getByTestId('composer-input')).toHaveValue('A draft to preserve')
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(await screen.findByTestId('step-detail')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('step-detail')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toHaveValue('A draft to preserve')
+    expect(screen.getByTestId('agent-column')).toBe(agent)
+    await act(async () => { rejectReset(new Error('reset failed')) })
+    expect(await screen.findByText(/the lab reset did not complete; your conversation and evidence are preserved/i)).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toHaveValue('A draft to preserve')
+    expect(screen.getByTestId('step-detail')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
+  })
+
+  it('keeps evidence and permits a new prompt after a failed in-flight reset', async () => {
+    const resetRef = { current: null }
+    const onReset = vi.fn().mockRejectedValue(new Error('reset unavailable'))
+    let resolveRun
+    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
+    render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    await screen.findByTestId('wtt-select')
+    fireEvent.click(screen.getByTestId('console-prompt-recent-payouts'))
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    expect(await screen.findByText(/cancelled by the failed reset/i)).toBeInTheDocument()
+    expect(screen.getByTestId('composer-send')).not.toBeDisabled()
+    fireEvent.change(screen.getByTestId('wtt-select'), { target: { value: 'guest-payment' } })
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(2)
+    await act(async () => { resolveRun({ status: 200, body: runBody({ executed: ['new'], data: completed }) }) })
+    expect(screen.queryByText(/sign-in completed/i)).not.toBeInTheDocument()
+  })
+
+  it('retains an unfinished Real sign-in when Reset fails', async () => {
+    const resetRef = { current: null }
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops] }
+    api.consoleData.mockResolvedValueOnce({ status: 200, body: waiting }).mockResolvedValue({ status: 200, body: { ...completed, source: 'real' } })
+    api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
+    api.signInSubmit.mockResolvedValue({ status: 200, body: { ok: true, response: { access_token: 'stub-only' } } })
+    render(<PreparationView source="real" demoUser="jordan" onReset={vi.fn().mockRejectedValue(new Error('offline'))} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    await screen.findByTestId('wtt-select')
+    fireEvent.click(screen.getByTestId('console-prompt-recent-payouts'))
+    expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/username/i), { target: { value: 'jordan@example.test' } })
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'stub-password' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Sign in$/ }))
+    expect(await screen.findByText(/the original turn was not replayed/i)).toBeInTheDocument()
+  })
+
   it('drops a late result after Start over', async () => {
     const resetRef = { current: null }
     const onReset = vi.fn().mockResolvedValue(undefined)
@@ -273,6 +363,35 @@ describe('Console first preparation', () => {
     expect(api.consoleData).toHaveBeenCalledTimes(3)
     fireEvent.change(await screen.findByTestId('wtt-select'), { target: { value: 'recent-payouts' } })
     expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts')
+  })
+
+  it('keeps a new draft typed after Reset across Details and back', async () => {
+    const resetRef = { current: null }
+    const onReset = vi.fn().mockResolvedValue(undefined)
+    render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue(''))
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'Draft retained across Details' } })
+    expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    expect(await screen.findByTestId('console-view')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
+  })
+
+  it('Start over returns the mounted Console to its first viewport', async () => {
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const onReset = vi.fn().mockResolvedValue(undefined)
+    const resetRef = { current: null }
+    render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
+    expect(await screen.findByTestId('console-view')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-input')).toHaveValue('')
   })
 
   it('Real sign-in uses the existing form, refreshes, and never replays the turn', async () => {

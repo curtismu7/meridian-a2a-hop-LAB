@@ -42,7 +42,7 @@ export function createPreparationStore() {
 }
 
 
-export default function PreparationView({ source = 'mock', demoUser = '', ready = true, onReset, onEvidence, resetRef, active = true, shellBar = {} }) {
+export default function PreparationView({ source = 'mock', demoUser = '', ready = true, onReset, onEvidence, resetRef, active = true, shellBar = {}, onViewChange, onResetError }) {
   const [data, setData] = useState({ ...EMPTY, source })
   const [turns, setTurns] = useState([])
   const [draft, setDraft] = useState('')
@@ -60,6 +60,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const dataRef = useRef(data)
   const onEvidenceRef = useRef(onEvidence)
   onEvidenceRef.current = onEvidence
+  const onResetErrorRef = useRef(onResetError)
+  onResetErrorRef.current = onResetError
   const draftRef = useRef(draft)
   const sequence = useRef(0)
   const sending = useRef(false)
@@ -84,7 +86,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         const ids = currentTraceIds(enriched)
         const hops = evidenceForTrace(enriched, ids, enriched.trace)
         setRun({ hops, key: 'restored', recording: null })
-        setRestoration(hops.length ? { runKey: 'restored', text: 'Restored run: recorded evidence is shown. No hop was replayed.' } : null)
+        setRestoration(hops.length ? { runKey: 'restored', text: 'Restored run: recorded evidence kept; no hop was replayed.' } : null)
+        // A fresh visit begins at the request guide, not a scroll position saved
+        // after a previous prompt click. Restored evidence never replays a turn.
+        window.scrollTo({ top: 0, behavior: 'instant' })
         onEvidenceRef.current?.(enriched)
       })
     }
@@ -99,7 +104,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   const picker = useMemo(() => ({
     label: 'All prompts', fillInput: false,
-    groups: data.promptCategories.map((group) => ({
+    groups: (data.promptCategories || []).map((group) => ({
       label: group.title,
       items: (group.prompts || []).map((preset) => ({ id: preset.id, text: preset.text || preset.label || preset.intent, onPick: () => askPreset(preset.text || preset.label || preset.intent) })),
     })),
@@ -126,7 +131,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       sending.current = false
       return
     }
-    setError(''); setWaiting(false); setHistory((items) => [...items, said])
+    setError(''); onResetErrorRef.current?.(''); setWaiting(false); setHistory((items) => [...items, said])
     setTurns((items) => [...items, { id: lastKey(id), you: said, working: true, steps: [], runKey: `action-${id}` }])
     try {
       const result = await createPreparationStore().send(said, { data: dataRef.current })
@@ -164,21 +169,45 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   async function startOverOnce() {
     const token = ++generation.current
-    sending.current = false
-    setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setWaiting(false); setSignBusy(false); setError(''); setSelected(null); setCaptureBusy(false); setCaptureMessage('')
-    setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
+    // Reset returns the same mounted Console to its first viewport. The shorter
+    // graph must not reveal an arbitrary middle scroll offset from the old run.
+    viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0, behavior: 'instant' })
+    // Invalidate late replies now, but do not claim a reset before the shared
+    // server operation succeeds. Console, Details and Classic clear together.
+    const wasWaiting = waiting
+    // Awaiting sign-in is not a running submission. Release its obsolete turn
+    // now, but retain the credential form if the server reset does not succeed.
+    setTurns((items) => wasWaiting ? items.map((turn) => turn.working ? { ...turn, working: false } : turn) : items)
+    sending.current = false; setSignBusy(false); setCaptureBusy(false); setCaptureMessage('')
     try {
       await onReset?.()
       if (generation.current !== token) return
+      setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setError(''); onResetErrorRef.current?.(''); setSelected(null)
+      setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
+      setWaiting(false)
       onEvidenceRef.current?.({ ...EMPTY, source })
-      // Reset clears the journal, not the fixed prompt catalog that enables the next turn.
-      const { status, body } = await api.consoleData()
-      if (generation.current === token && status === 200 && body?.source === source) {
-        setData({ ...body, trace: safeConsoleTokens(body.trace) })
-      onEvidenceRef.current?.({ ...body, trace: safeConsoleTokens(body.trace) })
-      }
+      // The server reset succeeded. A failed catalog read must not pretend that
+      // preserved conversation/evidence exists, nor undo the successful reset.
+      try {
+        const { status, body } = await api.consoleData()
+        if (generation.current === token && status === 200 && body?.source === source) {
+          const refreshed = { ...body, trace: safeConsoleTokens(body.trace) }
+          setData(refreshed)
+          onEvidenceRef.current?.(refreshed)
+        }
+      } catch { /* The empty reset is authoritative; the next action retries the catalog. */ }
+      return true
     } catch {
-      if (generation.current === token) setError('The local conversation is clear, but the lab reset did not complete.')
+      if (generation.current === token) {
+        sending.current = false
+        setWaiting(wasWaiting)
+        const failure = 'The lab reset did not complete; your conversation and evidence are preserved.'
+        setError(failure)
+        onResetErrorRef.current?.(failure)
+        setTurns((items) => items.map((turn) => turn.working ? { ...turn, working: false, text: 'The request was cancelled by the failed reset. No new result is claimed.' } : turn))
+      }
+      return false
     }
   }
 
@@ -280,7 +309,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     {source === 'real' && presetsOf(data).some((preset) => preset.text === turns.filter((turn) => turn.you).at(-1)?.you) && live.done && !turns.at(-1)?.working && <button type="button" onClick={saveRecording} disabled={captureBusy} data-testid="save-recording">{captureBusy ? 'Exporting…' : 'Save as recording'}</button>}
     {captureMessage && <span role="status">{captureMessage}</span>}
   </>
-  const signInPanel = waiting ? <div data-testid="preparation-sign-in"><SignInForm flowStatus={signBusy ? 'submitting' : 'inputRequired'} demoUser={demoUser} onSubmit={signIn} /><p>After signing in, send the prompt again. The original turn is not replayed.</p></div> : null
+  const signInPanel = waiting ? <div data-testid="preparation-sign-in"><SignInForm key="preparation-real-sign-in" flowStatus={signBusy ? 'submitting' : 'inputRequired'} demoUser={demoUser} onSubmit={signIn} /><p>After signing in, send the prompt again. The original turn is not replayed.</p></div> : null
   const agent = <AgentColumn
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
     status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
@@ -314,7 +343,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       'payouts-door': 'Privilege door',
     }
     const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
-      ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast),
+      ...node, id, label: actors[id], sub: node.sub.map(fillCast),
     }))
     return { nodes, edges: [], steps: studio.steps }
   }, [])
@@ -335,9 +364,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     step: (hop) => hop.note,
   }
   return <section ref={viewRef} id="preparation-main" aria-label="Payouts concierge Console" data-testid="preparation-view">
-    {restoration?.runKey === run.key && <div className="notice" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
+    {restoration?.runKey === run.key && <div className="notice restored-run-note" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
+    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
       // App's shellBar.onReset delegates to generation-guarded startOver through
     // resetRef; the layout therefore receives no second direct event bridge.
     layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}

@@ -1508,12 +1508,12 @@ describe("amendment 3: the tall column (the CSS is pinned)", () => {
     expect(wide).toMatch(/\.agentcol \{[^}]*max-height: calc\(100dvh - 2 \* var\(--s-4\)\)/);
     expect(wide).not.toMatch(/height: max\(840px/);
     expect(wide).toMatch(/\.agentcol__scroll \{[^}]*overflow-y: auto/);
-    expect(wide).toMatch(/\.agentcol__dock \{[^}]*z-index: 2/);
-    expect(wide).not.toMatch(/\.agentcol__dock \{[^}]*position: sticky/);
+    expect(wide).toMatch(/\.agentcol__dock:not\(\[data-flow="console"\] \*\) \{[^}]*z-index: 2/);
+    expect(wide).not.toMatch(/\.agentcol__dock:not\(\[data-flow="console"\] \*\) \{[^}]*position: sticky/);
   });
   test("the desktop dock sizes to its content, with a height cap rather than a viewport-sized basis", () => {
     const desktopDock = [...wide.matchAll(/([^{}]+)\{([^}]*)\}/g)]
-      .filter(([, selectors]) => selectors.split(",").some((selector) => selector.trim() === ".agentcol__dock"))
+      .filter(([, selectors]) => selectors.split(",").some((selector) => selector.trim() === '.agentcol__dock:not([data-flow="console"] *)'))
       .map(([, , declarations]) => declarations).join("\n");
     expect(desktopDock).toMatch(/flex: 0 1 auto/);
     expect(desktopDock).toMatch(/max-height: 50dvh/);
@@ -1592,6 +1592,18 @@ describe("amendment 3, follow-up: the newest turn is kept above the pinned dock 
   };
   const mk = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, you: `q${i + 1}`, text: `a${i + 1}` }));
   const send = () => { const { rerender } = render(<AgentColumn agent={agent} turns={mk(1)} scrollKey="a" composer={{ kind: "chat", onSubmit() {} }} />); rerender(<AgentColumn agent={agent} turns={mk(2)} scrollKey="b" composer={{ kind: "chat", onSubmit() {} }} />); };
+  test("an embedded compact Console keeps the document still", () => {
+    layout({ top: 500, bottom: 640, dockTop: 580 });
+    const { rerender } = render(<div data-flow="console"><AgentColumn agent={agent} turns={mk(1)} scrollKey="a" composer={{ kind: "chat", onSubmit() {} }} /></div>);
+    rerender(<div data-flow="console"><AgentColumn agent={agent} turns={mk(2)} scrollKey="b" composer={{ kind: "chat", onSubmit() {} }} /></div>);
+    expect(scrollBy).not.toHaveBeenCalled();
+  });
+  test("the tall non-Console column still follows its newest reply into view", () => {
+    layout({ top: 500, bottom: 640, dockTop: 580 });
+    const { rerender } = render(<AgentColumn agent={agent} turns={mk(1)} scrollKey="a" composer={{ kind: "chat", onSubmit() {} }} />);
+    rerender(<AgentColumn agent={agent} turns={mk(2)} scrollKey="b" composer={{ kind: "chat", onSubmit() {} }} />);
+    expect(scrollBy).toHaveBeenCalled();
+  });
 
   test("a reply that ends below the dock's top edge scrolls the page by just what is hidden", () => {
     layout({ top: 500, bottom: 640, dockTop: 580 });

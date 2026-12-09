@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api.js'
 import { getPresenter, setPresenter } from './presenter.js'
 import { fillCast } from './cast.js'
@@ -79,6 +79,7 @@ export default function App() {
     return steps.length ? steps : [{ id: "s1", title: "Talk track", say: talkMd.slice(0, 600) }];
   })();
   const [error, setError] = useState(null)
+  const [resetError, setResetError] = useState(null)
   const [piFlow, setPiFlow] = useState(null) // real-mode native flow state for the credential form
   const [obs, setObs] = useState(null) // the run observability record for the current mode (null = no run yet)
   const [hopTick, setHopTick] = useState(0) // bumped after every hop and every sign-in submit (a failed one records a refused row too)
@@ -162,6 +163,7 @@ export default function App() {
 
   async function send(step, refusalId) {
     setError(null)
+    setResetError(null)
     const overrides = {}
     if (step.id === 'concierge-decides') overrides.intent = 'Show my recent payouts'
     if (['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge'].includes(refusalId)) {
@@ -193,8 +195,11 @@ export default function App() {
   }
 
   async function startOver() {
+    setError(null)
+    setResetError(null)
     const generation = ++evidenceGenerationRef.current
-    await api.reset()
+    const reset = await api.reset()
+    if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
     if (generation !== evidenceGenerationRef.current) return
     consoleEvidenceRef.current = null
     setState({})
@@ -310,6 +315,8 @@ export default function App() {
     shelf: true,
     extra: { node: <><VerifyMark id="meridian-a2a-hop" /><ReturnLink app="meridian-a2a-hop" variant="header" /></>, sheet: <ReturnLink app="meridian-a2a-hop" variant="header" /> },
   }), [mode, info, theme, talkOpen, fontStep, presenter])
+  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
+  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
   const barProps = {
     ...menu,
     brand: { mark: 'PA', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
@@ -318,22 +325,21 @@ export default function App() {
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
     } },
   }
+  const consoleMenu = { ...menu, extra: { node: <>{menu.extra.node}{consoleHeader.extra?.node}</>, sheet: <>{menu.extra.sheet}{consoleHeader.extra?.sheet}</> } }
   const header = <ShellBar {...barProps} />
 
   return (
     <div className="app-root">
       {view === 'walkthrough' && header}
       <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
+      {(error || resetError) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
       <section className="banner simulation" aria-label="Mode and source"><span className={`shell-badge${mode === 'real' ? ' shell-badge--real' : ''}`} data-testid="mode-badge">{mode === 'real' ? 'Real' : 'Mock'}</span> {fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
       <ReturnLink app="meridian-a2a-hop" />
-      <div className="console-host" hidden={view !== 'preparation'}>
-      {error && (
-        <div className="banner error" role="alert">
-          {error}
-        </div>
-      )}
+      <div className={`console-host console-host--${consoleHeader.view}`} hidden={view !== 'preparation'}>
+      <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />
 
-      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={(message) => setResetError(view === 'walkthrough' ? message : null)}
+        shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
       </div>
       <main hidden={view !== 'walkthrough'} className="page" id="walkthrough-main" tabIndex={-1}>
       <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>

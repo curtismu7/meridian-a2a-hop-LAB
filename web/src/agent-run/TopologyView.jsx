@@ -109,11 +109,13 @@ async function elkLayout(nodes, edges) {
 }
 
 // Snake layout: the cast in order of first appearance, left to right, then the next row right to left, so neighbours in the chain stay neighbours.
-function layout(cast, columns = null) {
+function layout(cast, columns = null, compactWidth = null, phone = false) {
   // A narrow Console gets two readable actors per row, not a desktop-wide graph shrunk to tiny text.
   const cols = columns || (cast.length <= 4 ? cast.length : Math.ceil(cast.length / 2));
   const compact = columns === 2;
-  return Object.fromEntries(cast.map((id, i) => { const row = Math.floor(i / cols), c = i % cols; return [id, { x: (row % 2 ? cols - 1 - c : c) * (compact ? 200 : 240), y: row * (compact ? 170 : 150) }]; }));
+  const phoneGrid = columns === 3 && phone;
+  const xpitch = phoneGrid ? 100 : compact && compactWidth ? Math.min(170, Math.max(133, compactWidth - 150)) : compact ? 170 : 240;
+  return Object.fromEntries(cast.map((id, i) => { const row = Math.floor(i / cols), c = i % cols; return [id, { x: (row % 2 ? cols - 1 - c : c) * xpitch, y: row * (phoneGrid ? 96 : compact ? 60 : 88) }]; }));
 }
 
 // The Console follows the owner-approved request-flow reference: spacious actor cards, secondary actors below,
@@ -126,12 +128,12 @@ const consoleActorLabel = (id, real, supplied = false, poppyFlow = false) => !su
 // Generic Console actors describe the shared registry, not one lab's names; a supplied graph keeps its own labels.
 const consoleActorRole = (id, poppyFlow = false) => (poppyFlow ? POPPY_ROLES[id] || "Run actor" : { browser: "Your browser", idp: "Sign-in & tokens" }[id] || actorOf(id).role);
 
-export function compactConsoleLayout(cast, compact = false, phone = false, poppyFlow = false) {
+export function compactConsoleLayout(cast, compact = false, phone = false, poppyFlow = false, compactWidth = null) {
   // Poppy: personal agent between the person and Company; the identity provider is a secondary actor below.
   // On a phone it shares the lower row with Company, leaving the signing-in corridor unobstructed.
   // Other actor counts use the neutral balanced layout rather than pretending they implement Poppy.
   const poppy = poppyFlow && cast.length === 4 && ["browser", "agent", "idp", "api"].every((id) => cast.includes(id));
-  if (!poppy) return layout(cast, compact ? 2 : cast.length > 4 ? Math.ceil(cast.length / 2) : null);
+  if (!poppy) return layout(cast, compact ? (phone && cast.length === 6 ? 3 : 2) : cast.length > 4 ? Math.ceil(cast.length / 2) : null, compactWidth, phone);
   // Full-size compact actors need 200px centers; only the phone's narrower cards use 140px.
   const x = phone ? 140 : 200;
   if (compact) return { browser: { x: 0, y: 0 }, agent: { x, y: 0 }, idp: { x: 0, y: 150 }, api: { x, y: 150 } };
@@ -243,6 +245,7 @@ export function graphWithRunHops(graph, hops) {
 
 function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges = false, fitRoutes = false, poppyFlow = false, explain = null }) {
   const [open, setOpen] = useState(null);
+  const supplied = Boolean(graph);
   const flow = useReactFlow();
   const canvasRoot = useRef(null);
   const fitSequence = useRef(0);
@@ -256,6 +259,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     if (options.nodes) return flow.fitView(options);
     if (canvasRoot.current) canvasRoot.current.dataset.fit = "false";
     return (async () => {
+      if (supplied) return compactSuppliedGraph(flow, canvasRoot.current, options);
       await flow.fitView({ padding: 0.12, duration: 0, maxZoom: 1, minZoom: CONSOLE_FIT_ZOOM });
       const expectedPaths = routeCount.current;
       const key = routeKey.current;
@@ -264,7 +268,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
       if (canvasRoot.current && isCurrent()) canvasRoot.current.dataset.fit = String(fitted);
       return fitted;
     })();
-  }, [fitRoutes, flow.fitView, flow, compact, phone]);
+  }, [fitRoutes, flow.fitView, flow, supplied, compact, phone]);
   const canvas = useContainerFit(fit);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const cast = useMemo(() => actorsIn(hops), [hops]);
@@ -281,16 +285,16 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
   }, [graph, cast, hops, fitRoutes, shortHopLabels]);
   // A future edge can describe geometry, but its request/response and labels are not evidence until its hop is shown.
   const passportGraph = futureEdges ? { ...g, edges: g.edges.map((edge) => ({ ...edge, hop: shown.some((s) => s.n === edge.hop?.n) ? edge.hop : null, label: shown.some((s) => s.n === edge.hop?.n) ? edge.label : null })) } : g;
-  const supplied = g.nodes.some((n) => n.x != null && n.y != null);
+  const hasSuppliedPositions = g.nodes.some((n) => n.x != null && n.y != null);
   const elkKey = `${g.nodes.map((n) => n.id).join("\0")}|${pairsOf(g.edges).map((e) => `${e.source}>${e.target}`).join(" ")}`;
   const placeAll = () => {
-    const auto = fitRoutes ? compactConsoleLayout(g.nodes.map((n) => n.id), compact, phone, poppyFlow) : LAYOUTS.get(elkKey) || layout(g.nodes.map((n) => n.id));
+    const auto = fitRoutes ? compactConsoleLayout(g.nodes.map((n) => n.id), compact, phone, poppyFlow, canvasRoot.current?.clientWidth) : LAYOUTS.get(elkKey) || layout(g.nodes.map((n) => n.id));
     return Object.fromEntries(g.nodes.map((n) => [n.id, n.x != null && n.y != null ? { x: n.x, y: n.y } : auto[n.id]]));
   };
   const positions = useMemo(placeAll, [g, compact, phone, poppyFlow]); // eslint-disable-line react-hooks/exhaustive-deps
   const initialNodes = useMemo(() => g.nodes.map((n) => ({
     id: n.id, type: "box", position: positions[n.id], draggable: true,
-    data: { id: n.id, label: n.label ?? actorOf(n.id, ranReal(hops, n.id)).label },
+    data: { id: n.id, label: n.label ?? actorOf(n.id, ranReal(hops, n.id)).label, accessibleLabel: n.label ?? actorOf(n.id, ranReal(hops, n.id)).label },
   })), [g, positions]);
   const [flowNodes, setFlowNodes, onFlowNodesChange] = useNodesState(initialNodes);
   const layoutKey = initialNodes.map((node) => node.id).join("\0");
@@ -318,7 +322,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
   const fitView = fitRoutes ? fit : fitNodes;
   const drawnCount = useRef(0);
   useEffect(() => {
-    if (compact || fitRoutes || supplied || LAYOUTS.has(elkKey)) return undefined;
+    if (compact || fitRoutes || hasSuppliedPositions || LAYOUTS.has(elkKey)) return undefined;
     let live = true;
     const key = elkKey;
     elkLayout(g.nodes, g.edges).then((pos) => {
@@ -352,7 +356,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
   const nodes = flowNodes.map((node) => ({
     ...node, zIndex: node.id === open ? 10 : undefined,
     // The label is read from the current graph: the node state is kept across runs with the same boxes, and the names can differ.
-    data: { ...node.data, id: node.id, explanation: explain?.(node.id), label: (fitRoutes ? consoleActorLabel(node.id, ranReal(hops, node.id), Boolean(graph), poppyFlow) : null) ?? g.nodes.find((n) => n.id === node.id)?.label ?? node.data.label, console: fitRoutes ? "true" : undefined, sub: fitRoutes ? g.nodes.find((n) => n.id === node.id)?.sub ?? consoleActorRole(node.id, poppyFlow) : undefined, lane: laneStroke(node.id), laneName: laneOf(node.id), on: !!sel && (sel.from === node.id || sel.to === node.id), state: deniedAt === node.id ? "deny" : !reached.has(node.id) ? "idle" : undefined, refused: deniedAt === node.id, main: fitRoutes && node.id === "agent", endpoint: fitRoutes && ["api", "mcp", "llm"].includes(node.id), toggle: () => setOpen((o) => (o === node.id ? null : node.id)), passport: node.id === open ? boxPassport(passportGraph, node.id) : null, JsonView },
+    data: { ...node.data, id: node.id, explanation: explain?.(node.id), accessibleLabel: g.nodes.find((n) => n.id === node.id)?.label ?? node.data.accessibleLabel, label: (fitRoutes ? consoleActorLabel(node.id, ranReal(hops, node.id), Boolean(graph), poppyFlow) : null) ?? g.nodes.find((n) => n.id === node.id)?.label ?? actorOf(node.id, ranReal(hops, node.id)).label, console: fitRoutes ? "true" : undefined, sub: fitRoutes ? (Array.isArray(g.nodes.find((n) => n.id === node.id)?.sub) ? g.nodes.find((n) => n.id === node.id).sub.join(" · ") : g.nodes.find((n) => n.id === node.id)?.sub) ?? consoleActorRole(node.id, poppyFlow) : undefined, lane: laneStroke(node.id), laneName: laneOf(node.id), on: !!sel && (sel.from === node.id || sel.to === node.id), state: deniedAt === node.id ? "deny" : !reached.has(node.id) ? "idle" : undefined, refused: deniedAt === node.id, main: fitRoutes && node.id === "agent", endpoint: fitRoutes && ["api", "mcp", "llm"].includes(node.id), toggle: () => setOpen((o) => (o === node.id ? null : node.id)), passport: node.id === open ? boxPassport(passportGraph, node.id) : null, JsonView },
   }));
   const drawn = futureEdges ? steps.map((h, i) => ({ h, i })) : steps.map((h, i) => ({ h, i })).filter(({ h }) => seenSet.has(h.n));
   const drawnForLayout = futureEdges ? steps.filter((h) => seenSet.has(h.n)) : drawn.map(({ h }) => h);
@@ -362,8 +366,9 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
   const remeasure = useUpdateNodeInternals();
   const nodeIds = flowNodes.map((node) => node.id).join("\0");
   const placed = flowNodes.map((node) => `${Math.round(node.position.x)},${Math.round(node.position.y)}`).join(" ");
+  const actorLabels = nodes.map((node) => `${node.id}\0${node.data.label}\0${node.data.sub || ""}`).join("\0");
   routeCount.current = drawn.length;
-  routeKey.current = `${elkKey}\0${drawn.map(({ h }) => h.n).join(",")}\0${drawnForLayout.map((h) => h.n).join(",")}\0${placed}`;
+  routeKey.current = `${elkKey}\0${fitRoutes ? actorLabels : ""}\0${drawn.map(({ h }) => h.n).join(",")}\0${drawnForLayout.map((h) => h.n).join(",")}\0${placed}`;
   // Routes are worked out over every step drawn so far, in run order, so an arrow never changes its route when a later one appears.
   // A later hop on an existing actor pair adds a detour, so route identity includes the ordered future sequence too.
   const routes = drawn.map(({ h }, k) => {
@@ -384,7 +389,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
       markerEnd: { type: MarkerType.ArrowClosed, color: revealed ? stroke : "var(--console-unused-edge)" },
     };
   });
-  const labels = drawn.map(({ h, i }, k) => ({ id: `h${h.n}`, text: futureEdges && !seenSet.has(h.n) ? "" : fitRoutes ? diagramCaption(h, shortHopLabels) : `${h.n}. ${h.title}`, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || seenSet.has(h.n)) && nowN === h.n, dim: futureEdges && !seenSet.has(h.n), style: { "--lane": futureEdges && !seenSet.has(h.n) ? "var(--console-unused-edge)" : fitRoutes ? consoleStroke(h, compact) : stepStroke(h) }, at: phone && fitRoutes ? phoneLabelAt(h, steps, supplied, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 }));
+  const labels = drawn.map(({ h, i }, k) => ({ id: `h${h.n}`, text: futureEdges && !seenSet.has(h.n) ? "" : fitRoutes ? diagramCaption(h, shortHopLabels) : `${h.n}. ${h.title}`, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || seenSet.has(h.n)) && nowN === h.n, dim: futureEdges && !seenSet.has(h.n), style: { "--lane": futureEdges && !seenSet.has(h.n) ? "var(--console-unused-edge)" : fitRoutes ? consoleStroke(h, compact) : stepStroke(h) }, at: phone && fitRoutes ? phoneLabelAt(h, steps, hasSuppliedPositions, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 }));
   const actions = useMemo(() => ({
     open: (id) => setOpen(id), close: () => setOpen(null),
     link: (id) => { const u = new URL(window.location.href); u.searchParams.set("box", id); return u.toString(); },
@@ -395,7 +400,7 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
   return (
     <>
     {fitRoutes && <details className="console-flow-legend"><summary>How to read this request flow</summary><div aria-label="Request flow legend">{consoleLegend(shown.filter((hop) => hop.from !== hop.to && hop.verdict !== "skip")).map((item) => <span key={item.id} data-kind={item.id}>{item.label}</span>)}</div></details>}
-    <div ref={(node) => { canvas.current = node; canvasRoot.current = node; }} className="tp-canvas" data-compact={compact || undefined} data-testid="topology-canvas">
+    <div ref={(node) => { canvas.current = node; canvasRoot.current = node; }} className="tp-canvas" data-compact={compact || undefined} data-phone-grid={phone && compact && !poppyFlow && g.nodes.length === 6 ? "3" : undefined} data-testid="topology-canvas">
       <PassportActions.Provider value={actions}>
         <ReactFlow zoomOnScroll={false} preventScrolling={false} nodes={nodes} edges={edges} onNodesChange={onNodesChange} nodeTypes={nodeTypes} edgeTypes={edgeTypes} fitView={!fitRoutes} fitViewOptions={FIT} nodesConnectable={false} nodesFocusable={false} minZoom={fitRoutes ? CONSOLE_FIT_ZOOM : 0.3}
           onNodeClick={(_, n) => setOpen((o) => (o === n.id ? null : n.id))} onPaneClick={() => setOpen(null)} proOptions={{ hideAttribution: true }}>
@@ -462,6 +467,104 @@ export async function fitConsoleRoutes(flow, root, options = {}) {
     await nextFrame();
   }
   return false;
+}
+
+function suppliedViewport(flow, root) {
+  if (!root || !root.clientWidth || !root.clientHeight) return {};
+  const rootRect = root.getBoundingClientRect();
+  const { x, y, zoom } = flow.getViewport();
+  const compass = 28;
+  // The overlay legend and fit control must not sit on top of an actor. Include
+  // their reserved strips in the fit, but leave an actor's own font at 1:1 where possible.
+  const reservations = [...root.parentElement?.querySelectorAll(".console-flow-legend, .react-flow__controls, .tp-reset-panel, .console-empty") || []].map((control) => {
+    const b = control.getBoundingClientRect();
+    return { left: b.left - rootRect.left, right: b.right - rootRect.left, top: b.top - rootRect.top, bottom: b.bottom - rootRect.top };
+  }).filter((b) => b.right > b.left && b.bottom > b.top);
+  const boxes = [...root.querySelectorAll(".react-flow__node, .dk-label")].map((label) => {
+    const b = label.getBoundingClientRect();
+    return { x: (b.left - rootRect.left - x) / zoom, y: (b.top - rootRect.top - y) / zoom, width: b.width / zoom, height: b.height / zoom, actor: label.matches(".react-flow__node") };
+  }).filter((b) => b.width && b.height);
+  if (!boxes.length) return {};
+  const minX = Math.min(...boxes.map((box) => box.x));
+  const maxX = Math.max(...boxes.map((box) => box.x + box.width));
+  const minY = Math.min(...boxes.map((box) => box.y));
+  const maxY = Math.max(...boxes.map((box) => box.y + box.height));
+  const width = root.clientWidth;
+  const height = root.clientHeight - compass;
+  const scaleX = (width - compass * 2) / Math.max(1, maxX - minX);
+  // A small overlay control is not a graph actor: preserve the actual actor font
+  // instead of subtracting compass margins from every edge as well.
+  const scaleY = height / Math.max(1, maxY - minY);
+  const actorFont = Math.min(...[...root.querySelectorAll(".react-flow__node .tp-node__name")].map((name) => Number.parseFloat(getComputedStyle(name).fontSize)).filter(Number.isFinite), 14);
+  const readableZoom = 10 / actorFont;
+  const fitFloor = Math.max(readableZoom, 0.85);
+  // A repeating scaleX such as 5/6 can paint a 12px name at 9.999996px.
+  // Quantise the fallback to 0.85 rather than accepting a sub-10px float.
+  let nextZoom = Math.max(fitFloor, Math.min(1, scaleX, scaleY));
+  let xOffset = (width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom;
+  let yOffset = (root.clientHeight - (maxY - minY) * nextZoom) / 2 - minY * nextZoom;
+  const inside = (b) => !(b.x * nextZoom + xOffset < 0 || (b.x + b.width) * nextZoom + xOffset > width || b.y * nextZoom + yOffset < 0 || (b.y + b.height) * nextZoom + yOffset > root.clientHeight);
+  const overlaps = (b, reserved) => {
+    if (!inside(b)) return false;
+    const left = b.x * nextZoom + xOffset, right = left + b.width * nextZoom;
+    const top = b.y * nextZoom + yOffset, bottom = top + b.height * nextZoom;
+    return left < reserved.right && right > reserved.left && top < reserved.bottom && bottom > reserved.top;
+  };
+  // Prefer a full-size readable graph, allowing a bounded amount of route breathing room.
+  // Only reduce the zoom when no available horizontal/vertical placement clears the controls.
+  const xCandidate = (offset) => {
+    const minimum = -Math.min(...boxes.map((b) => b.x)) * nextZoom;
+    const maximum = width - Math.max(...boxes.map((b) => b.x + b.width)) * nextZoom;
+    return [...new Set([offset, minimum, maximum, ...reservations.flatMap((b) => [b.right - minX * nextZoom, b.left - maxX * nextZoom, ...boxes.flatMap((box) => [b.right - (box.x + box.width) * nextZoom, b.left - box.x * nextZoom])])])].filter((x) => x >= minimum && x <= maximum);
+  };
+  const yCandidate = (offset) => {
+    const minimum = -Math.min(...boxes.map((b) => b.y)) * nextZoom;
+    const maximum = root.clientHeight - Math.max(...boxes.map((b) => b.y + b.height)) * nextZoom;
+    return [...new Set([offset, minimum, maximum, ...reservations.flatMap((b) => [b.bottom - minY * nextZoom, b.top - maxY * nextZoom, ...boxes.flatMap((box) => [b.bottom - (box.y + box.height) * nextZoom, b.top - box.y * nextZoom])])])].filter((y) => y >= minimum && y <= maximum);
+  };
+  const clear = (xChoices, yChoices) => {
+    let best = null, cost = Infinity;
+    for (const nextX of xChoices) for (const nextY of yChoices) {
+      xOffset = nextX; yOffset = nextY;
+      if (boxes.some((b) => reservations.some((r) => overlaps(b, r)))) continue;
+      const actors = boxes.filter(b => b.actor);
+      // Text boxes are not enough: long supplied labels can grow the cards
+      // into one another. Fit only when the painted actor cards are distinct.
+      if (actors.some((a, i) => actors.slice(i + 1).some(b => {
+        const aLeft = a.x * nextZoom + xOffset, aTop = a.y * nextZoom + yOffset;
+        const bLeft = b.x * nextZoom + xOffset, bTop = b.y * nextZoom + yOffset;
+        return aLeft < bLeft + b.width * nextZoom && aLeft + a.width * nextZoom > bLeft && aTop < bTop + b.height * nextZoom && aTop + a.height * nextZoom > bTop;
+      }))) continue;
+      const nextCost = Math.abs(nextX - ((width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom)) + Math.abs(nextY - ((root.clientHeight - (maxY - minY) * nextZoom) / 2 - minY * nextZoom));
+      if (nextCost < cost) { best = { x: nextX, y: nextY, zoom: nextZoom }; cost = nextCost; }
+    }
+    return best;
+  };
+  let viewport = clear(xCandidate(xOffset), yCandidate(yOffset));
+  if (!viewport) {
+    // Preserve the fitting floor even when the three phone rows share the
+    // canvas with the legend and reset/fit controls. Use the actual CSS font:
+    // phone actor names are 12px, not the desktop's 14px.
+    const minimum = fitFloor;
+    for (let zoom = nextZoom * 0.95; zoom >= minimum; zoom = Math.max(minimum, zoom * 0.95)) {
+      nextZoom = zoom;
+      xOffset = (width - (maxX - minX) * zoom) / 2 - minX * zoom;
+      yOffset = (root.clientHeight - (maxY - minY) * zoom) / 2 - minY * zoom;
+      viewport = clear(xCandidate(xOffset), yCandidate(yOffset));
+      if (viewport) break;
+      if (zoom === minimum) break;
+    }
+  }
+  if (!viewport) return {};
+  return Number.isFinite(viewport.x) && Number.isFinite(viewport.y) ? { viewport, fits: true } : {};
+}
+
+export async function compactSuppliedGraph(flow, root, options = {}) {
+  const { viewport } = suppliedViewport(flow, root);
+  if (!viewport) return false;
+  await flow.setViewport(viewport, { duration: options.duration ?? 0 });
+  if (root) root.dataset.fit = "true";
+  return true;
 }
 
 function routeViewport(flow, root, svgBoxes, options) {
