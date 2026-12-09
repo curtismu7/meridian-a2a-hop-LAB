@@ -153,6 +153,7 @@ export function consoleReason(result) {
   }
   if (result?.response?.error === 'experiment_workspace_unsupported') return EXPERIMENT_UNKNOWN
   if (result?.response?.error === 'superseded_experiment') return 'Another exchange or Start over replaced this experiment; this result is not current run evidence. No permit or refusal was established.'
+  if (result?.step === 'mcp-payouts' && result?.variant === 'skip-concierge' && result?.variantOutcome === 'unknown' && result?.result && !result.gatewayTrace?.length && !result.refused) return `The local backend returned ${Array.isArray(result.result.payouts) ? result.result.payouts.length : 0} result rows for the actor-less token. Nothing was sent to a door, so no Privilege permit or refusal was established.`
   if (result?.variantOutcome === 'unknown') return 'This experiment could not be tested from the current run state. No upstream permit or refusal was reported.'
   if (outcome === 'refused') {
     if (isLocalGuard(result)) return LOCAL_GUARD

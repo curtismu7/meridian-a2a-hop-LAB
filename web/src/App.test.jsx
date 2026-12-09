@@ -73,6 +73,68 @@ describe('App', () => {
     expect(api.runConsolePreset).not.toHaveBeenCalled()
   })
 
+  it('retains richer Classic experiment evidence when the same journal execution is restored', async () => {
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'third-party-exchange', n: 3, title: 'Third-party exchange', actors: [], blurb: 'Exchange', refusals: [{ id: 'no-actor-token', label: 'Actor-less exchange', expected: 'accepted' }], request: { method: 'POST', url: '/api/flow/run/third-party-exchange', body: {} } },
+    ]
+    const result = {
+      ok: true, step: 'third-party-exchange', status: 200, refused: false,
+      variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false,
+      variantClaims: { sub: 'jordan', aud: 'meridian-concierge', scope: 'mp:concierge' },
+      outcome: 'The mock PingOne simulation accepted the actor-less exchange as expected.',
+      response: { token_type: 'Bearer' }, journalId: 'experiment-1',
+    }
+    const restored = {
+      ...empty,
+      hops: steps.map((step) => ({ ...step, status: step.id === 'third-party-exchange' ? 'unclear' : 'not-run' })),
+      trace: [{ id: 'experiment-1', hopId: 'third-party-exchange', status: 'unclear', reason: 'The mock PingOne simulation accepted the actor-less exchange as expected. No downstream door decision is established by this exchange.', detail: { response: { status: 200 }, experiment: { id: 'no-actor-token', exchangeAccepted: true, actClaimPresent: false, claims: result.variantClaims } } }],
+    }
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: empty })
+    api.run.mockResolvedValue({ status: 200, body: result })
+    render(<App />)
+    activeClick('nav-steps')
+    fireEvent.click(await screen.findByRole('button', { name: '3 · Third-party exchange' }))
+    fireEvent.click(screen.getByRole('button', { name: /Try a refusal: Actor-less exchange/ }))
+    expect(await screen.findByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('accepted the actor-less exchange as expected')
+    expect(screen.getByTestId('variant-claims-third-party-exchange')).toHaveTextContent('act claim: absent')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-concierge')
+
+    api.consoleData.mockResolvedValue({ status: 200, body: restored })
+    await act(async () => { activeClick('nav-agent') })
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByTestId('preparation-view')).toHaveTextContent('accepted the actor-less exchange as expected'))
+    await act(async () => { activeClick('nav-steps') })
+    fireEvent.click(await screen.findByRole('button', { name: '✓ · Third-party exchange' }))
+    await waitFor(() => expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-concierge'))
+    fireEvent.click(screen.getByRole('tab', { name: 'result' }))
+    expect(await screen.findByTestId('variant-outcome-third-party-exchange')).toHaveTextContent('accepted the actor-less exchange as expected')
+    expect(screen.getByTestId('variant-claims-third-party-exchange')).toHaveTextContent('act claim: absent')
+    fireEvent.click(screen.getByRole('tab', { name: 'tokens' }))
+    expect(screen.getByTestId('result-third-party-exchange')).toHaveTextContent('meridian-concierge')
+    expect(screen.queryByText('No token captured on this hop.')).not.toBeInTheDocument()
+  })
+
+  it('replaces Classic experiment evidence when a different journal execution supersedes it', async () => {
+    const step = { id: 'third-party-exchange', n: 3, title: 'Exchange', actors: [], blurb: 'Exchange', refusals: [], request: { method: 'POST', url: '/api/flow/run/third-party-exchange', body: {} } }
+    api.steps.mockResolvedValue({ status: 200, body: { steps: [step] } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, trace: [] } })
+    api.run.mockResolvedValue({ status: 200, body: { ok: true, step: step.id, status: 200, variant: 'no-actor-token', variantOutcome: 'accepted', actClaimPresent: false, variantClaims: { sub: 'jordan' }, outcome: 'Accepted exchange evidence', response: {}, journalId: 'old-execution' } })
+    render(<App />)
+    activeClick('nav-steps')
+    fireEvent.click(await screen.findByTestId('send-third-party-exchange'))
+    expect(await screen.findByTestId('variant-outcome-third-party-exchange')).toBeInTheDocument()
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, trace: [{ id: 'new-execution', hopId: step.id, status: 'refused', reason: 'The new exchange was refused.', detail: { response: { status: 403 } } }] } })
+    await act(async () => { activeClick('nav-agent') })
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalledTimes(2))
+    await act(async () => { activeClick('nav-steps') })
+    expect(await screen.findByTestId('hop-third-party-exchange')).toHaveTextContent('403')
+    expect(screen.queryByTestId('variant-outcome-third-party-exchange')).not.toBeInTheDocument()
+    expect(screen.getByTestId('hop-third-party-exchange')).not.toHaveTextContent('Accepted exchange evidence')
+  })
+
   it('clears all invalidated walkthrough results, tokens and pi.flow after a mode switch', async () => {
     api.info.mockResolvedValue({ status: 200, body: { mode: 'real', realAvailable: true } })
     api.steps.mockResolvedValue({ status: 200, body: { steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} }, { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} }] } })

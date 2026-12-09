@@ -242,8 +242,8 @@ export default function App() {
         const executed = (body.trace || []).findLast((entry) => entry.hopId === step.id)
         if (!executed) continue
         const detail = executed.detail || {}
-        next[step.id] = {
-          received: true, step: step.id, status: detail.response?.status ?? detail.status,
+        const restored = {
+          received: true, step: step.id, status: detail.response?.status ?? detail.status, journalId: executed.id,
           ok: executed.status === 'completed',
           response: step.id === 'concierge-decides' && detail.decision ? { ...detail.decision } : detail.response || {},
           ...(detail.request ? { request: { ...step.request, ...(typeof detail.request.method === 'string' ? { method: detail.request.method } : {}), body: Object.fromEntries(Object.entries(detail.request).filter(([key]) => key !== 'method')) } } : {}),
@@ -256,6 +256,24 @@ export default function App() {
           ...(Array.isArray(detail.gatewayTrace) && detail.gatewayTrace.every((exchange) => typeof exchange?.trace?.request?.url === 'string') ? { gatewayTrace: detail.gatewayTrace } : {}),
           ...(typeof detail.note === 'string' ? { traceNote: detail.note } : {}),
         }
+        // A redacted projection can add status to the same Classic execution, but
+        // must not delete its fuller evidence. A different journal ID replaces it.
+        if (detail.experiment) {
+          const experiment = detail.experiment
+          const outcome = experiment.exchangeAccepted ? 'accepted' : executed.status === 'refused' ? 'refused' : 'unknown'
+          Object.assign(restored, {
+            variant: experiment.id,
+            variantOutcome: outcome,
+            variantClaims: experiment.claims,
+            actClaimPresent: experiment.actClaimPresent ?? undefined,
+            outcome: executed.reason || 'The returned experiment evidence is shown in the redacted journal.',
+          })
+        }
+        const retained = previous[step.id]
+        const sameExecution = typeof executed.id === 'string' && retained?.journalId === executed.id
+        next[step.id] = sameExecution
+          ? { ...restored, ...retained, received: true, journalId: executed.id }
+          : restored
       }
       return next
     })

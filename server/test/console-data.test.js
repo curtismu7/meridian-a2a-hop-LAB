@@ -580,6 +580,20 @@ describe('Console data boundary cases', () => {
     expect(exchange.actorToken).toBe(RAW)
   })
 
+  it('reports an inconclusive actor-less local-backend result before the generic experiment fallback', () => {
+    const result = {
+      ok: true, step: 'mcp-payouts', variant: 'skip-concierge', variantChecker: 'lab', variantOutcome: 'unknown',
+      outcome: 'No Privilege gateway door is configured. The local backend answered, but that does not establish whether the gateway would allow the actor-less token.',
+      result: { status: 200, payouts: [{ id: 'payout-1' }, { id: 'payout-2' }], via: 'local backends (doors not registered yet)' },
+      traceNote: 'No door URL is set, so the local backend answered the actor-less token call and nothing was sent to the gateway. No Privilege allow or refusal was established.',
+    }
+    const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: 'local-experiment', source: 'real', stepId: 'mcp-payouts', result }] })
+    expect(data.trace[0]).toMatchObject({ status: 'unclear', detail: { gatewayContacted: false, resultSource: 'local-backends', result: { status: 200, rows: 2 } } })
+    expect(data.trace[0].reason).toMatch(/local backend returned 2 result rows/i)
+    expect(data.trace[0].reason).toMatch(/actor-less token.*no Privilege permit or refusal/i)
+    expect(data.trace[0].reason).not.toMatch(/could not be tested from the current run state/i)
+  })
+
   it.each([404, 429, 500, 503])('2/3: Real door HTTP %s has no reported refusal', (status) => {
     const result = { ok: false, step: 'mcp-payouts', status, response: {}, gatewayTrace: [{ status, trace: { source: 'real', response: { status } } }] }
     const data = buildConsoleData({ source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }], runs: [{ id: '1', source: 'real', stepId: 'mcp-payouts', result }] })

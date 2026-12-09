@@ -227,8 +227,10 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       return res.status(e.status).json({ ok: false, step, status: e.status, variant: overrides.refusal, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: e.code, error_description: e.message } })
     }
     if (result.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
-    const { entry: _entry, ...response } = result
-    res.json(response)
+    const { entry, ...response } = result
+    // The journal ID is correlation only. Classic retains richer local evidence
+    // across Console restoration only while this exact execution remains latest.
+    res.json({ ...response, journalId: entry.id })
   })
 
   // pi.flow native sign-in: the UI collects credentials and posts them here (real mode only).

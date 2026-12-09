@@ -51,6 +51,13 @@ describe('sign-in', () => {
 })
 
 describe('third-party exchange (external agent)', () => {
+  it('correlates Classic evidence without returning the full server journal', async () => {
+    const res = await run({ step: 'sign-in' })
+    expect(res.body.journalId).toMatch(/^step-\d+$/)
+    expect(res.body).not.toHaveProperty('entry')
+    expect(res.body.journalId).toBe((await request(app).get('/api/console-data')).body.trace[0].id)
+  })
+
   it('keeps the unknown-issuer Mock chip wording byte-compatible with main', async () => {
     const res = await steps()
     expect(res.body.steps.find((step) => step.id === 'external-agent').refusals[0]).toEqual({
