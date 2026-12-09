@@ -291,7 +291,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const evidence = <EvidenceColumn
     hops={run.hops} shown={live.shown} started={run.hops.length > 0} selected={selected} onSelect={setSelected} onCloseDetail={() => setSelected(null)}
     decision={decision} working={pending || live.playing} runKey={run.key} onReplay={live.replay} onSkip={live.skip} saveTurns={turns.filter((turn) => turn.runKey === run.key)}
-    JsonView={Json} real={source === 'real'} active={active} starterCast={['browser', 'idp', 'a2a', 'agent', 'gateway', 'mcp']} headerExtra={headerExtra}
+    JsonView={Json} real={source === 'real'} active={active} starterCast={[{ id: 'person', label: cast.person }, { id: 'external-agent', label: cast.platform }, { id: 'issuer', label: 'Northbridge identity issuer' }, { id: 'concierge', label: cast.agent }, { id: 'payouts-specialist', label: 'PingAir payouts specialist' }, { id: 'privilege-door', label: 'Privilege door' }]} headerExtra={headerExtra}
   />
 
   // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
@@ -320,12 +320,12 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }, [])
   const intro = {
     title: 'PingAir payouts concierge',
-    summary: 'Ask the concierge about payouts. The agent chooses only a listed fixed action; the decision shown here is the one recorded by the run. Choose Step through for the full seven-hop token-exchange walkthrough.',
+    summary: 'Choose a listed payout request and inspect the recorded decision, requests and redacted tokens.',
     steps: [
-      { label: 'Choose an advertised request', text: 'A preset fills the composer and sends at once. Typing your own prompt still needs Send; edited text is refused without a call.' },
-      { label: 'Follow the reported chain', text: 'Console summarizes the decision. Details exposes each reported request, result and redacted token claim.' },
-      { label: 'Inspect every exchange', text: 'Step through retains the editable protocol forms, raw educational tokens, delegation chain and run observability.' },
-      { label: 'Review or start again', text: 'Expand Activity for Request and Response, inspect Active Tokens with the shared viewer, or use Start over to clear the conversation and run.' },
+      { label: 'Choose a request', text: 'A preset fills and sends at once; edited text requires Send.' },
+      { label: 'Follow the chain', text: 'Console summarizes the recorded decision and each reported step.' },
+      { label: 'Inspect the exchanges', text: 'Step through keeps the editable forms and raw educational tokens.' },
+      { label: 'Review or reset', text: 'Open Activity, Tokens or Details, or use Start over.' },
     ],
     apis: [
       { term: 'Fixed Console actions · https://agent.example/a2a', description: 'Server-authorized catalog entries only; no natural-language execution or implied permission. Illustrative host; the lab calls its own loopback API.' },

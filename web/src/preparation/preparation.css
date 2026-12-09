@@ -23,6 +23,12 @@
 /* The empty topology's off-canvas nodes are intrinsic ReactFlow drawing state,
    not page content; its canvas clips them just as the populated canvas does. */
 [data-testid="preparation-view"] .console-diagram__canvas > .topology-view { min-width: 0; overflow: hidden; }
+/* Six actors need the kit's automatic two- and three-row layouts at a readable
+   zoom. The kit keeps its inline/user-resized height; these are only minima. */
+[data-testid="preparation-view"] .console-diagram__canvas { min-height: 400px; }
+@media (max-width: 1100px) {
+  [data-testid="preparation-view"] .console-diagram__canvas { min-height: 360px; }
+}
 /* Lab-owned state only: the vendored kit owns these buttons and their layout. */
 [data-testid="preparation-view"] .console-prompt[aria-pressed="true"] {
   border-color: var(--console-link);
@@ -30,7 +36,7 @@
   color: var(--console-text);
   box-shadow: inset 3px 0 var(--console-link);
 }
-[data-testid="preparation-view"] .agentcol__suggest { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
+[data-testid="preparation-view"] .wtt__select { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
 /* Raw Classic evidence stays readable without widening a phone. Only the
    educational token/delegation data scrolls; Console and Details are redacted. */
 .console-host[hidden] + .page #delegation-chain { overflow-x: auto; }
