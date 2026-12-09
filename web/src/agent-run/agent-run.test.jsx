@@ -6,7 +6,7 @@ import AgentColumn from "./AgentColumn";
 import EvidenceColumn from "./EvidenceColumn";
 import TokensView from "./TokensView";
 import { useRevealedHops } from "./useRevealedHops";
-import { graphWithRunHops } from "./TopologyView";
+import { graphWithRunHops, fitConsoleRoutes } from "./TopologyView";
 import CopyButton from "./CopyButton";
 import { nowOf } from "./nowLine";
 import { tryNext } from "./tryNext";
@@ -1511,12 +1511,21 @@ describe("amendment 3: the tall column (the CSS is pinned)", () => {
     expect(wide).toMatch(/\.agentcol__dock:not\(\[data-flow="console"\] \*\) \{[^}]*z-index: 2/);
     expect(wide).not.toMatch(/\.agentcol__dock:not\(\[data-flow="console"\] \*\) \{[^}]*position: sticky/);
   });
-  test("the desktop dock sizes to its content, with a height cap rather than a viewport-sized basis", () => {
+  test("no .agentcol__dock rule, in any media block or selector form, sets a max-height or an overflow (it hides Jump to latest)", () => {
+    const rules = [...cssText.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .filter(([, selectors]) => selectors.split(",").some((selector) => /\.agentcol__dock(?![\w-])/.test(selector) && !/\.agentcol__dock\s*>/.test(selector)));
+    expect(rules.length).toBeGreaterThan(0);
+    for (const [, selectors, declarations] of rules) {
+      expect(declarations, selectors).not.toMatch(/(?:^|[\s;])max-height\s*:/);
+      expect(declarations, selectors).not.toMatch(/(?:^|[\s;])overflow(?:-x|-y)?\s*:/);
+    }
+  });
+  test("the desktop dock sizes to its content, with no height cap and no viewport-sized basis", () => {
     const desktopDock = [...wide.matchAll(/([^{}]+)\{([^}]*)\}/g)]
       .filter(([, selectors]) => selectors.split(",").some((selector) => selector.trim() === '.agentcol__dock:not([data-flow="console"] *)'))
       .map(([, , declarations]) => declarations).join("\n");
     expect(desktopDock).toMatch(/flex: 0 1 auto/);
-    expect(desktopDock).toMatch(/max-height: 50dvh/);
+    expect(desktopDock).not.toMatch(/max-height/);
     expect(desktopDock).not.toMatch(/flex: 0 1 (?!auto)/);
     expect(desktopDock).toMatch(/(?:^|\s)flex-basis: auto(?:;|$)/);
     expect(desktopDock).not.toMatch(/(?:^|\s)overflow(?:-x|-y)?\s*:/);
@@ -1795,5 +1804,30 @@ describe("Topology names follow the next run too", () => {
     const { rerender } = render(view(run(first)));
     rerender(view(run(second)));
     expect(screen.getByTestId("tp-node-idp").textContent).toMatch(after);
+  });
+});
+
+describe("the Console route fit keeps a small diagram large (the Reset control's pixel insets are not ratios)", () => {
+  // jsdom has no layout: a fake canvas with one short route, two actors and the Reset control at its top right.
+  const fakeCanvas = (width, height) => {
+    const rect = (left, top, w, h) => ({ left, top, width: w, height: h, right: left + w, bottom: top + h, x: left, y: top });
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: width }, clientHeight: { value: height } });
+    root.getBoundingClientRect = () => rect(0, 0, width, height);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("class", "react-flow__edge-path");
+    path.getBBox = () => ({ x: 150, y: 20, width: 90, height: 20 });
+    const control = document.createElement("div"); control.className = "tp-reset-panel";
+    control.getBoundingClientRect = () => rect(width - 120, 12, 100, 36);
+    const node = (left) => { const n = document.createElement("div"); n.className = "react-flow__node"; n.getBoundingClientRect = () => rect(left, 40, 150, 60); return n; };
+    root.append(path, control, node(0), node(240));
+    return root;
+  };
+  test("a 1500 x 179 canvas with its Reset control fits a two-actor diagram at a readable zoom, never the 0.2 floor", async () => {
+    const written = [];
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: async (viewport) => { written.push(viewport); } };
+    const fitted = await fitConsoleRoutes(flow, fakeCanvas(1500, 179), { expectedPaths: 1, minZoom: 0.2 });
+    expect(fitted).toBe(true);
+    expect(written.at(-1).zoom).toBeGreaterThan(0.5);
   });
 });

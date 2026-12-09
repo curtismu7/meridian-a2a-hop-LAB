@@ -4,11 +4,11 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = 'fd4c5da615ece9f605bc257fedd511540a0f231c'
+const COMMIT = 'af3a46b422f670b3fee9cd0c421d2c50b6b89826'
 const WORK = path.resolve(process.cwd(), '..')
 // Required both locally and in CI: never assume a particular sibling directory.
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
-const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit fd4c5da615ece9f605bc257fedd511540a0f231c (CI checks out the pinned commit).'
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit af3a46b422f670b3fee9cd0c421d2c50b6b89826 (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`

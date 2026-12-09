@@ -406,11 +406,11 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     const now = revealed && members.some((hop) => nowN === hop.n);
     const stroke = fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop);
     return {
-      // Console shows unrevealed geometry in the neutral idle colour; only a revealed hop can be lit, selected or refused.
+      // Console shows unrevealed geometry dashed and faded in the actor colour; only a revealed hop can be lit, selected or refused.
       id: `h${h.n}`, source: h.from, target: h.to, sourceHandle: `s-${a}`, targetHandle: `t-${b}`, type: "arrow", animated: now && !reduced,
       className: `tp-edge${fitRoutes ? " tp-edge--console" : ""}${now ? " tp-edge--now" : ""}${!revealed ? " tp-edge--future" : ""}${shownRefusal ? " tp-edge--deny" : ""}${!shownRefusal && shownHold ? " tp-edge--warn" : ""}`,
-      style: { "--lane": revealed ? stroke : "var(--console-unused-edge)" }, data: { sag, straight },
-      markerEnd: { type: MarkerType.ArrowClosed, color: revealed ? stroke : "var(--console-unused-edge)" },
+      style: { "--lane": stroke }, data: { sag, straight }, // owner 2026-12-09: arrows carry their actor colour before the run too; dashed and faded still mean "not yet revealed"
+      markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
     };
   });
   const labels = drawn.map(({ h, i, groupHops }, k) => {
@@ -617,32 +617,35 @@ function routeViewport(flow, root, svgBoxes, options) {
   const maxX = Math.max(...boxes.map((b) => b.x + b.width)), maxY = Math.max(...boxes.map((b) => b.y + b.height));
   // Preserve full fractional measurements: rounding a node can turn a contained fit into a clipped card.
   const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-  const fixedControl = options.control?.width && options.control?.height ? {
-    top: options.control.top - rootRect.top + options.control.height,
+  // Reset stays fixed in screen space when zoom changes. Reserve its unobscured screen edge
+  // as asymmetric fitting padding, rather than projecting it as an extra graph node.
+  const control = options.control?.width && options.control?.height ? {
+    left: options.control.left - rootRect.left,
+    top: options.control.top - rootRect.top,
     right: root.clientWidth - (options.control.right - rootRect.left),
+    bottom: root.clientHeight - (options.control.bottom - rootRect.top),
   } : null;
   const minZoom = options.minZoom ?? CONSOLE_FIT_ZOOM;
   const padding = options.padding ?? 0.12;
-  // Reserve the control's fixed screen rectangle with asymmetric padding. Graph
-  // fitting must not paint an actor under Reset at the minimum zoom.
-  const insets = fixedControl ? {
-    top: Math.max(root.clientHeight * padding, fixedControl.top),
+  const insets = control ? {
+    top: Math.max(root.clientHeight * padding, control.top + options.control.height),
     right: root.clientWidth * padding,
-    bottom: root.clientHeight * padding,
+    bottom: root.clientHeight * padding * 0.5, // the overlaid idle explanation leaves only a small bottom margin
     left: root.clientWidth * padding,
   } : null;
-
-  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, 1, insets || padding);
+  // React Flow reads a bare number as a RATIO and a pixel inset as "<n>px".
+  const pxInsets = insets && Object.fromEntries(Object.entries(insets).map(([side, v]) => [side, `${v}px`]));
+  const proposed = getViewportForBounds(rect, root.clientWidth, root.clientHeight, minZoom, 1, pxInsets || padding);
   const nextZoom = Math.min(1, Math.max(minZoom, proposed.zoom));
   const viewport = { zoom: nextZoom, x: proposed.x, y: proposed.y };
   // Center the complete route and caption bounds even if the preferred minimum clamps the zoom.
-  const fitted = getViewportForBounds(rect, root.clientWidth, root.clientHeight, nextZoom, nextZoom, insets || padding);
+  const fitted = getViewportForBounds(rect, root.clientWidth, root.clientHeight, nextZoom, nextZoom, pxInsets || padding);
   viewport.x = fitted.x;
   viewport.y = fitted.y;
-  if (insets) {
-    viewport.y = Math.max(viewport.y,
-      insets.top - rect.y * nextZoom,
-      root.clientHeight - insets.bottom - (rect.y + rect.height) * nextZoom);
+  if (control) {
+    const safeTop = insets.top - rect.y * nextZoom;
+    const safeBottom = root.clientHeight - insets.bottom - (rect.y + rect.height) * nextZoom;
+    viewport.y = Math.max(viewport.y, safeTop, safeBottom);
   }
   if (![viewport.x, viewport.y, viewport.zoom].every(Number.isFinite)) return {};
   const fits = proposed.zoom >= minZoom;

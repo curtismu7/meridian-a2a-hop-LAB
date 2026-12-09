@@ -434,6 +434,25 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done')
   })
 
+  it('invalidates a late Classic hop response after the shared Reset', async () => {
+    let resolveRun
+    api.run.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
+    render(<App />)
+    activeClick('nav-steps')
+    await screen.findByTestId('send-sign-in')
+    fireEvent.click(screen.getByTestId('send-sign-in'))
+    await waitFor(() => expect(api.run).toHaveBeenCalledOnce())
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.queryByTestId('turn')).not.toBeInTheDocument())
+    await act(async () => { resolveRun({ status: 200, body: { ok: true, response: { access_token: 'educational-token' } } }); await Promise.resolve() })
+    expect(screen.queryByTestId('walkthrough-error')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Sign in/ })).not.toHaveClass('done')
+    expect(screen.getByTestId('captured-tokens')).toHaveTextContent('Send the first hop to capture a token')
+    fireEvent.click(screen.getByTestId('send-sign-in'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done'))
+  })
+
   it('keeps the expanded captured-token panel inside the walkthrough grid', async () => {
     api.steps.mockResolvedValue({ status: 200, body: { steps: [{ id: 'delegation-chain', n: 7, title: 'Delegation chain', actors: [], blurb: 'Compare the chain', refusals: [], request: {} }] } })
     api.captured.mockResolvedValue({ status: 200, body: { tokens: [{ hop: 2, label: 'External agent', raw: 'educational-raw-token', decoded: { sub: 'jordan', act: { sub: 'external-agent' } }, changed: [] }] } })

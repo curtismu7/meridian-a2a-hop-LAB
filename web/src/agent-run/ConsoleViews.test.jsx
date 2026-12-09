@@ -635,6 +635,41 @@ describe("Console flow, details and adjustable working widths", () => {
     });
   });
 
+  test("desktop and compact supplied casts use the agreed compact actor geometry", () => {
+    const cast = ["browser", "bff", "idp", "gateway", "authorize", "mcp"];
+    expect(Object.values(compactConsoleLayout(cast)).map((p) => p.y)).toEqual([0, 0, 0, 88, 88, 88]);
+    expect(Object.values(compactConsoleLayout(cast)).map((p) => p.x)).toEqual([0, 240, 480, 480, 240, 0]);
+    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.y)).toEqual([0, 0, 0, 96, 96, 96]);
+    expect(Object.values(compactConsoleLayout(cast, true, true)).map((p) => p.x)).toEqual([0, 100, 200, 200, 100, 0]);
+    expect(Object.values(compactConsoleLayout(cast, true)).some((p) => p.y > 0)).toBe(true);
+    // Four or fewer non-no-pop-up actors already sit in one row.
+    expect(compactConsoleLayout(["browser", "agent", "idp", "api"])).toEqual({
+      browser: { x: 0, y: 0 }, agent: { x: 240, y: 0 }, idp: { x: 480, y: 0 }, api: { x: 720, y: 0 },
+    });
+  });
+
+  test("the Reset-button insets reach React Flow as pixels: a bare number is a ratio and clamped every fit to the minimum zoom", () => {
+    const src = readFileSync(join(process.cwd(), "src/agent-run/TopologyView.jsx"), "utf8");
+    expect(src).toContain("`${v}px`");
+    expect(src).toContain("pxInsets || padding");
+  });
+
+  test("box outlines and arrows carry their actor colour, before the run too (dashed and faded mean not yet revealed)", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const src = readFileSync(join(process.cwd(), "src/agent-run/TopologyView.jsx"), "utf8");
+    expect(css).toContain('--console-actor-border: var(--lane, #cbd4d9)');
+    expect(css).toMatch(/\.tp-edge--future \.react-flow__edge-path \{ stroke: var\(--lane\) !important; stroke-dasharray: 4 4; opacity: 0\.8; \}/);
+    expect(src).toContain('style: { "--lane": stroke }');
+    expect(src).not.toContain('"--lane": revealed ? stroke');
+  });
+
+  test("the idle explanation overlays the diagram instead of consuming actor height", () => {
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    expect(css).toMatch(/\.console-diagram__canvas > \.tp-canvas \{ position: absolute; inset: 0;/);
+    expect(css).toMatch(/console-flow-legend \{ position: absolute;/);
+    expect(css).toMatch(/\.console-diagram > \.console-empty \{ margin: 0;/);
+  });
+
   test("the expanded agent passport stays readable instead of inheriting the collapsed actor width", () => {
     fixture();
     const actor = screen.getByTestId("tp-node-agent");
@@ -1464,6 +1499,64 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     }
   });
 
+  test("phone fitting reserves the Reset control's rectangle instead of overlapping a fitted actor", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 305 }, clientHeight: { value: 450 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const nodes = [[0, 0, 120, 56], [200, 0, 140, 85], [0, 170, 120, 56], [200, 170, 140, 56]];
+    const zoom = 0.795142;
+    const translation = { x: 16, y: 122.625 };
+    for (const [x, y, width, height] of nodes) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x * zoom + translation.x, top: y * zoom + translation.y, width: width * zoom, height: height * zoom }); root.append(node);
+    }
+    const control = document.createElement("div"); control.className = "tp-reset-panel";
+    control.getBoundingClientRect = () => ({ left: 186.5, top: 12, width: 106.5, height: 34 }); root.append(control);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+    route.getBBox = vi.fn(() => ({ x: 0, y: 0, width: 340, height: 255 })); root.append(route);
+    expect(await fitConsoleRoutes(rf, root, { expectedPaths: 1, minZoom: 0.2 })).toBe(true);
+    const viewport = rf.setViewport.mock.calls.at(-1)[0];
+    const reserved = control.getBoundingClientRect();
+    for (const [x, y, width, height] of nodes) {
+      const box = { left: x * viewport.zoom + viewport.x, top: y * viewport.zoom + viewport.y, right: (x + width) * viewport.zoom + viewport.x, bottom: (y + height) * viewport.zoom + viewport.y };
+      const overlapX = Math.max(0, Math.min(box.right, reserved.left + reserved.width) - Math.max(box.left, reserved.left));
+      const overlapY = Math.max(0, Math.min(box.bottom, reserved.top + reserved.height) - Math.max(box.top, reserved.top));
+      expect(overlapX * overlapY).toBe(0);
+    }
+    root.remove();
+  });
+
+  test("short fitting reserves Reset's fixed screen rectangle without changing ordinary padded bounds", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 305 }, clientHeight: { value: 160 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const nodes = [[0, 0, 120, 56], [200, 0, 140, 85], [0, 170, 120, 56], [200, 170, 140, 56]];
+    const zoom = 0.795142, translation = { x: 16, y: 122.625 };
+    for (const [x, y, width, height] of nodes) {
+      const node = document.createElement("div"); node.className = "react-flow__node";
+      node.getBoundingClientRect = () => ({ left: x * zoom + translation.x, top: y * zoom + translation.y, width: width * zoom, height: height * zoom }); root.append(node);
+    }
+    const control = document.createElement("div"); control.className = "tp-reset-panel";
+    control.getBoundingClientRect = () => ({ left: 186.5, top: 19, width: 106.5, height: 27 }); root.append(control);
+    const route = document.createElementNS("http://www.w3.org/2000/svg", "path"); route.classList.add("react-flow__edge-path");
+    route.getBBox = vi.fn(() => ({ x: 0, y: 0, width: 340, height: 255 })); root.append(route);
+    expect(await fitConsoleRoutes(rf, root, { expectedPaths: 1 })).toBe(true);
+    const viewport = rf.setViewport.mock.calls.at(-1)[0];
+    for (const [x, y, width, height] of nodes) {
+      const box = { left: x * viewport.zoom + viewport.x, top: y * viewport.zoom + viewport.y, right: (x + width) * viewport.zoom + viewport.x, bottom: (y + height) * viewport.zoom + viewport.y };
+      const overlapX = Math.max(0, Math.min(box.right, 293) - Math.max(box.left, 186.5));
+      const overlapY = Math.max(0, Math.min(box.bottom, 46) - Math.max(box.top, 19));
+      expect(overlapX * overlapY).toBe(0);
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(305);
+      expect(box.top).toBeGreaterThanOrEqual(0);
+      expect(box.bottom).toBeLessThanOrEqual(160);
+    }
+    control.remove();
+    expect(await fitConsoleRoutes(rf, root, { expectedPaths: 1 })).toBe(true);
+    root.remove();
+  });
+
   test("a supported short Console canvas still fits every painted actor and route", async () => {
     const root = document.createElement("div");
     Object.defineProperties(root, { clientWidth: { value: 400 }, clientHeight: { value: 160 } });
@@ -1812,11 +1905,11 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(css).toMatch(/^\.console-agent--standard \{ display: contents; \}/m);
   });
 
-  test("Details keeps Agent and Evidence side by side at desktop widths without changing the compact dock cap", () => {
+  test("Details keeps Agent and Evidence side by side at desktop widths and its dock has no height cap", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/agent-run.css"), "utf8");
     expect(css).toMatch(/@media \(min-width: 900px\)[^{]*\{[^@]*\.work\s*\{[^}]*flex-wrap:\s*nowrap;/);
     expect(css).toMatch(/@media \(min-width: 900px\)[^{]*\{[^@]*\.evcol\s*\{[^}]*flex:\s*1 1 0;/);
-    expect(css).toContain('.agentcol__dock:not([data-flow="console"] *) { z-index: 2; display: flex; flex-direction: column; flex: 0 1 auto; flex-basis: auto; max-height: 50dvh; }');
+    expect(css).toContain('.agentcol__dock:not([data-flow="console"] *) { z-index: 2; display: flex; flex-direction: column; flex: 0 1 auto; flex-basis: auto; }');
   });
 
   test("a later revealed hop never reclassifies an earlier refusal as Run complete", () => {

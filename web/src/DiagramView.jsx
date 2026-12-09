@@ -168,7 +168,8 @@ export default function DiagramView({ id, stepIndex = null, heading = 'h3' }) {
     // leave the other dimension centered. No special-case for the narrow graph.
     void instance.setViewport({ ...viewport, x: verticalFit ? viewport.x : 24 - bounds.x * viewport.zoom, y: verticalFit ? 24 - bounds.y * viewport.zoom : viewport.y })
   }, [])
-  useEffect(() => { fitView() }, [narrow, fitView])
+  // The observer schedules fitting after the newly selected layout has rendered;
+  // fitting here as well would run once before that transaction and move a dragged box.
   const doReset = useCallback(() => {
     setOpen(null)
     reset()

@@ -163,6 +163,7 @@ export default function App() {
   }
 
   async function send(step, refusalId) {
+    const generation = evidenceGenerationRef.current
     setError(null)
     setResetError(null)
     const overrides = {}
@@ -176,6 +177,9 @@ export default function App() {
       overrides.body = { ...step.request.body, door: 'meridian-payments' }
     }
     const res = await api.run(step.id, overrides)
+    // A Classic response belongs to the journal generation that requested it.
+    // Reset or mode change invalidates it in every mounted view, never reviving evidence.
+    if (generation !== evidenceGenerationRef.current) return
     if (res.status !== 200) {
       setError(res.body?.error || 'Request failed')
       return
