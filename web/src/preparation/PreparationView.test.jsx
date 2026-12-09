@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
-import PreparationView, { createPreparationStore } from './PreparationView.jsx'
+import PreparationView, { createPreparationStore, preparationGraph } from './PreparationView.jsx'
 import { api } from '../api.js'
 import { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
 import { tokensOf } from '../agent-run/tokenChain.js'
@@ -23,7 +23,9 @@ const completed = { ...empty, tokens: [completedToken], trace: [{ id: 's1', hopI
 const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {} : { journalIds: result.executed || [] }), ...overrides })
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
-beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
+beforeEach(() => {
+  window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
 describe('Console first preparation', () => {
@@ -43,11 +45,11 @@ describe('Console first preparation', () => {
     expect(source).toMatch(/graph=\{graph\}[^>]*poppyFlow=\{false\}/)
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('topology-canvas')
-    await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(6))
+    await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(7))
     // Neutral geometry shows the topology, not completed calls. No route has a
     // request label or completed state until a reported hop owns its evidence.
     await waitFor(() => expect(flowEdges).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ source: 'Jordan Ellis', target: 'PingAir concierge', id: 'hdefault-0' })])))
-    expect(flowEdges.mock.lastCall[0]).toHaveLength(6)
+    expect(flowEdges.mock.lastCall[0]).toHaveLength(7)
     for (const edge of flowEdges.mock.lastCall[0]) {
       expect(edge.id).toMatch(/^hdefault-/)
       expect(edge.className).toContain('tp-edge--future')
@@ -64,6 +66,12 @@ describe('Console first preparation', () => {
     expect(labels.join('\n')).not.toContain('Poppy')
     expect(labels.join('\n')).not.toContain('Personal agent')
     expect(document.querySelector('[data-testid="console-empty-run"]').textContent).toMatch(/Only the steps the run actually reports/)
+  })
+
+  it('routes the wrong-door experiment through the payments specialist', () => {
+    const graph = preparationGraph([{ n: 6, from: 'PingAir payments specialist', to: 'Privilege door', verdict: 'deny' }])
+    expect(graph.nodes.map((node) => node.label)).toContain('PingAir payments specialist')
+    expect(graph.edges.find((edge) => edge.hop?.n === 6)).toMatchObject({ source: 'PingAir payments specialist', target: 'Privilege door' })
   })
 
   it('choosing a suggestion fills and sends once; unknown typed text posts nothing', async () => {
@@ -182,14 +190,44 @@ describe('Console first preparation', () => {
     expect(document.querySelector('.console-host[hidden] + .page #delegation-chain')).toBeNull()
   })
 
-  it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
+  it('keeps the introduction compact and selects the kit-supported short diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
+    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('240px')
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:400|360)px;/s)
     expect(screen.getByTestId('composer-send')).toBeInTheDocument()
     for (const step of document.querySelectorAll('.console-journey > li')) expect(step.textContent.length).toBeLessThan(125)
+  })
+
+  it('makes the four-step guide compact without dropping its explanations', async () => {
+    const original = window.matchMedia
+    window.matchMedia = (query) => ({ matches: query.includes('max-width: 700'), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    try {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    expect(await screen.findByTestId('preparation-guide-toggle')).toHaveAttribute('aria-expanded', 'false')
+    await act(async () => { fireEvent.click(screen.getByTestId('preparation-guide-toggle')) })
+    expect(screen.getByTestId('preparation-guide-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(document.querySelectorAll('.console-journey > li')).toHaveLength(4)
+    } finally { window.matchMedia = original }
+  })
+
+  it('preserves the lead sentence and numbered guide in a compact phone layout', async () => {
+        render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('composer-input')
+    expect(document.querySelector('.console-summary').textContent).toBe('Ask the passenger agent, then inspect its requests, decisions and redacted tokens.')
+    const summary = document.querySelector('.console-intro > .console-summary')
+    const steps = document.querySelector('.console-intro > .console-journey')
+    expect(summary).toBeInTheDocument()
+    expect(steps).toBeInTheDocument()
+    expect(summary.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(steps.children).toHaveLength(4)
+    const css = readFileSync('src/preparation/preparation.css', 'utf8')
+    expect(css).toMatch(/\.console-diagram__canvas\s*\{[^}]*display:\s*flex;/s)
+    expect(css).toMatch(/\.console-diagram__canvas\s*>\s*\.tp-canvas\s*\{[^}]*flex:\s*1;/s)
+    expect(css).toMatch(/\.console-journey\[hidden\]\s*\{[^}]*display:\s*none;/s)
+    expect(css).toMatch(/\.console-intro\s*\{[^}]*"intro intro" "summary summary" "journey journey" "guide guide"/s)
+    expect(css).toMatch(/\.console-diagram \.tp-reset-panel\s*\{[^}]*top:\s*auto;[^}]*bottom:\s*10px;/s)
   })
 
   it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {

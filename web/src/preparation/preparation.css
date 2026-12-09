@@ -22,7 +22,9 @@
 [data-testid="preparation-view"] .sdp__col { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 /* The empty topology's off-canvas nodes are intrinsic ReactFlow drawing state,
    not page content; its canvas clips them just as the populated canvas does. */
-[data-testid="preparation-view"] .console-diagram__canvas > .topology-view { min-width: 0; overflow: hidden; }
+[data-testid="preparation-view"] .console-diagram__canvas { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+[data-testid="preparation-view"] .console-diagram__canvas > .console-flow-legend { flex: none; }
+[data-testid="preparation-view"] .console-diagram__canvas > .tp-canvas { height: auto; min-height: 0; flex: 1; }
 /* Keep the kit's responsive resize handle. Use the lab's compact desktop
    presentation below; it preserves all four steps and the complete summary. */
 /* Compact the lab's own presentation of the four-step guide. */
@@ -31,7 +33,35 @@
   [data-testid="preparation-view"] .console-api-guide { grid-area: auto; }
   [data-testid="preparation-view"] .console-summary { margin: 0; }
   [data-testid="preparation-view"] .console-api-guide { margin: 0; padding: 0; border: 0; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) { --console-workspace-height: 380px; }
+  /* The lead sentence is the kit's second explicit row, ahead of the four-step guide. */
+  [data-testid="preparation-view"] .console-intro { grid-template-areas: "intro intro" "summary summary" "journey journey" "guide guide"; grid-template-columns: minmax(0, 1fr); }
+  /* The lead is directly below the title in the kit's source order; no decorative
+     legend row is needed above the diagram on this lab's compact desktop. */
+  [data-testid="preparation-view"] .console-flow-legend { display: none; }
 }
+@media (max-width: 700px) {
+  [data-testid="preparation-view"] .console-journey { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-testid="preparation-view"] .console-diagram .tp-canvas[data-compact="true"] { height: auto; flex: 1; }
+  [data-testid="preparation-view"] .console-grid { height: auto; grid-template-rows: none; overflow: visible; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) > .console-chat { min-height: 0; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol { height: auto; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol__body { flex: none; min-height: 0; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol__scroll { flex: none; min-height: 0; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .ca-slot { flex: none; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .starters { margin: 0; padding: 0; }
+  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .starters > .ping-spinner { display: none; }
+  [data-testid="preparation-view"] .console-flow-legend,
+  [data-testid="preparation-view"] .console-diagram__canvas > .console-empty { display: none; }
+  [data-testid="preparation-view"] .console-grid > .console-prompts { order: 3; }
+  [data-testid="preparation-view"] .console-grid > .console-chat { order: 1; }
+  [data-testid="preparation-view"] .console-grid > .console-trace { order: 4; }
+  [data-testid="preparation-view"] .console-grid > .console-tokens { order: 5; }
+  /* The kit's existing overlay moves below the graph's second actor row on a phone. */
+  [data-testid="preparation-view"] .console-diagram .tp-reset-panel { top: auto; bottom: 10px; }
+}
+[data-testid="preparation-view"] .preparation-guide-toggle { width: 100%; padding: 9px 12px; text-align: left; }
+[data-testid="preparation-view"] .console-journey[hidden] { display: none; }
 /* A concise simulation banner fits beside its controls instead of claiming an
    extra desktop row; its status text remains in the accessibility tree. */
 .app-root > .banner.simulation { margin-top: 4px; padding-top: 4px; padding-bottom: 4px; }
