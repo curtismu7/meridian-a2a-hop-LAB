@@ -1,28 +1,20 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { afterAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 const COMMIT = '8241392c8c0f0657167cf495f2872c9dbca4a7e9'
-const META = path.resolve(process.cwd(), '..', '..', 'AI-DEMO-Standalone')
 const WORK = path.resolve(process.cwd(), '..')
+const META = process.env.MERIDIAN_CANONICAL_CHECKOUT || path.resolve(WORK, '..', '..', 'AI-DEMO-Standalone')
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
-let archive
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
-  if (existsSync(path.join(META, '.git'))) {
-    const result = spawnSync('git', ['-C', META, 'show', `${COMMIT}:${relative}`], { encoding: null, maxBuffer: 10 * 1024 * 1024 })
-    if (result.status !== 0) throw new Error(`Cannot read the pinned canonical ${name}`)
-    return result.stdout
-  }
-  archive ||= mkdtempSync(path.join(tmpdir(), 'meridian-console-kit-'))
-  const result = spawnSync('curl', ['--fail', '--silent', '--show-error', '--connect-timeout', '5', '--max-time', '10', `https://raw.githubusercontent.com/curtismu7/AI-DEMO-Standalone/${COMMIT}/${relative}`], { encoding: null, maxBuffer: 10 * 1024 * 1024, timeout: 15000 })
-  if (result.status !== 0) throw new Error(`Cannot fetch the pinned canonical ${name}`)
+  if (!existsSync(path.join(META, '.git'))) throw new Error(`Pinned canonical checkout and commit are required offline: ${META} @ ${COMMIT}`)
+  const result = spawnSync('git', ['-C', META, 'show', `${COMMIT}:${relative}`], { encoding: null, maxBuffer: 10 * 1024 * 1024 })
+  if (result.status !== 0) throw new Error(`Cannot read the pinned canonical ${name}`)
   return result.stdout
 }
-afterAll(() => { if (archive) rmSync(archive, { recursive: true, force: true }) })
 
 describe('Console shared-kit vendor pin', () => {
   it('keeps every pinned agent-run file byte-identical to its local manifest', () => {
