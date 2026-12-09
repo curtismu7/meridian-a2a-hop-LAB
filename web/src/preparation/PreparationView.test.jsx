@@ -113,8 +113,9 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     for (const name of ['sequence', 'reel', 'topology', 'tokens', 'flow']) expect(screen.getByTestId(`evtab-${name}`)).toBeInTheDocument()
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
-    expect(screen.getByTestId('evidence-call')).toHaveTextContent('PingAir payouts specialist')
-    expect(screen.getByTestId('evidence-call')).toHaveTextContent('Privilege door')
+    expect(screen.getByTestId('evidence-call')).toHaveTextContent('API call')
+    expect(screen.getByTestId('step-detail')).toHaveTextContent('Jordan Ellis')
+    expect(screen.getByTestId('step-detail')).toHaveTextContent('Northbridge identity issuer')
     expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
     expect(screen.getByTestId('console-view')).toBeInTheDocument()
@@ -415,8 +416,8 @@ describe('Console first preparation', () => {
   it('7: the lab-scoped All prompts select has the composer width and border box', async () => {
     const prepared = readFileSync('src/preparation/preparation.css', 'utf8')
     const view = render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect(await screen.findByTestId('wtt-select')).toHaveClass('agentcol__suggest')
-    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.agentcol__suggest\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;[^}]*margin:\s*10px 0 0;[^}]*\}/s)
+    expect(await screen.findByTestId('wtt-select')).toHaveClass('wtt__select')
+    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.wtt__select\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;[^}]*margin:\s*10px 0 0;[^}]*\}/s)
     view.unmount()
   })
 
@@ -494,11 +495,17 @@ describe('Console first preparation', () => {
     expect(api.runConsolePreset).not.toHaveBeenCalled()
   })
 
-  it('fills the composer with exact advertised prompt text on selection', async () => {
+  it('All prompts fills with the exact advertised text and sends it once', async () => {
+    let resolveRun
+    api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     fireEvent.change(await screen.findByTestId('wtt-select'), { target: { value: 'recent-payouts' } })
     await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts'))
-    expect(api.runConsolePreset).not.toHaveBeenCalled()
+    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
+    expect(api.runConsolePreset).toHaveBeenCalledWith('recent-payouts')
+    resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
+    await screen.findByTestId('turn-answer-text')
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
   })
 
   it.each(['signBusy', 'captureBusy'])('clears cancelled asynchronous busy state across a mode change: %s', async (which) => {

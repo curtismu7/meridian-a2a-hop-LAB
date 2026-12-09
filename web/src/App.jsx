@@ -333,7 +333,7 @@ export default function App() {
         </div>
       )}
 
-      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} shellBar={barProps} />
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
       </div>
       <main hidden={view !== 'walkthrough'} className="page" id="walkthrough-main" tabIndex={-1}>
       <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
