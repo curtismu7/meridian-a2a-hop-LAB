@@ -7,7 +7,7 @@ body {
   background: var(--bg);
   color: var(--text);
 }
-.shell { padding-bottom: 32px; }
+.app-root { padding-bottom: 32px; }
 .page { max-width: 2200px; margin: 0 auto; padding: 16px 0 32px; }
 main:focus:not(:focus-visible) { outline: none; }
 

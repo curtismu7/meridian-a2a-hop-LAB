@@ -312,7 +312,7 @@ export default function App() {
   }), [mode, info, theme, talkOpen, fontStep, presenter])
   const barProps = {
     ...menu,
-    brand: { mark: 'wpt', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
+    brand: { mark: 'PA', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
     nav: { items: [{ id: 'agent', label: 'Console' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
       setView(id === 'steps' ? 'walkthrough' : 'preparation')
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
@@ -321,9 +321,9 @@ export default function App() {
   const header = <ShellBar {...barProps} />
 
   return (
-    <div className="shell">
+    <div className="app-root">
       {view === 'walkthrough' && header}
-      <a href="#main" className="shell-skip">Skip to content</a>
+      <a href={view === 'preparation' ? '#main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
       <section className="banner simulation" aria-label="Mode and source"><span className={`shell-badge${mode === 'real' ? ' shell-badge--real' : ''}`} data-testid="mode-badge">{mode === 'real' ? 'Real' : 'Mock'}</span> {fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
       <ReturnLink app="meridian-a2a-hop" />
       <div className="console-host" hidden={view !== 'preparation'}>
@@ -335,7 +335,7 @@ export default function App() {
 
       <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} shellBar={barProps} />
       </div>
-      <main hidden={view !== 'walkthrough'} className="page" id="main" tabIndex={-1}>
+      <main hidden={view !== 'walkthrough'} className="page" id="walkthrough-main" tabIndex={-1}>
       <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
       <p className="lede">
         Every hop is a token exchange and a call through a Privilege door. Each form is prefilled from the
