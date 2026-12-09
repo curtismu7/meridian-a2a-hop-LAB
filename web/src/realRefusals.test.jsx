@@ -15,9 +15,11 @@ beforeEach(() => {
     const body = url === '/api/info' ? { mode: 'real', realAvailable: true }
       : url === '/api/flow/steps' ? { steps }
         : url === '/api/flow/run' ? { ok: true, status: 400, response: { error: 'stub_upstream' } }
-          : { tokens: [] }
+          : url === '/api/console-data' ? { source: 'real', hops: [], trace: [], tokens: [] }
+            : { tokens: [] }
     return { status: url === '/api/run-observability' ? 204 : 200, json: async () => body }
   }))
+  window.history.replaceState(null, '', '#step-through')
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 

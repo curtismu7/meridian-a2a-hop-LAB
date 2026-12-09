@@ -161,11 +161,13 @@ function recordRealRun() {
 
 describe('Real variant replies in run observability', () => {
   it.each([
-    ['accepted', 'allowed'],
-    ['refused', 'refused'],
-    ['unknown', 'info'],
-  ])('maps variantOutcome %s to %s, like the page label', (variantOutcome, outcome) => {
-    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status: 503, variant: 'actor-token-type-access', variantOutcome, response: { error: 'temporarily_unavailable' } } })
+    ['accepted', 'allowed', 200],
+    ['refused', 'refused', 400],
+    ['unknown', 'info', 503],
+  ])('maps variantOutcome %s to %s, like the page label', (variantOutcome, outcome, status) => {
+    // An upstream 5xx must stay unclear; it cannot be relabelled accepted or
+    // refused by an incompatible synthetic variant outcome.
+    const [event] = observeStep({ source: 'real', stepId: 'third-party-exchange', result: { ok: false, status, variant: 'actor-token-type-access', variantOutcome, response: { error: 'temporarily_unavailable' } } })
     expect(event).toMatchObject({ layer: 'agent', outcome, product: 'PingOne token endpoint' })
   })
 
