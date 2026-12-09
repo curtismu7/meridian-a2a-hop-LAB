@@ -1,6 +1,9 @@
 /* Console-only look, criterion 29.9 and docs/specs/2026-12-08-console-workflow.md. Details is unchanged. */
 /* Details and Classic: the wrapper keeps the one mounted agent, and must not become the flex item in .work. */
 .console-agent--standard { display: contents; }
+/* The persistent .work host carries Console scope while AgentSlot relocates it.
+   Its transparent Console wrapper must not become the flex parent. */
+.console-agent { display: contents; }
 .console-view {
   --console-text: #051727;
   --console-fill: #16232e;
@@ -139,19 +142,20 @@
 .console-step[aria-disabled="true"] { color: var(--console-muted); cursor: not-allowed; }
 .console-chat .ca-slot { display: flex; flex: 1; min-height: 0; }
 .console-view [data-flow="console"] { display: contents; }
-.console-view [data-flow="console"] .work { height: var(--console-workspace-height, var(--console-row-height, 600px)); }
+/* .work is the persistent host itself: let the Chat workspace size it so its
+   100%-height child can shrink Conversation instead of resolving height as zero. */
 .console-view [data-flow="console"] .agentcol { width: 100%; height: 100%; min-height: 0; max-height: none; border: 0; border-radius: 0; background: var(--console-card); }
 .console-view [data-flow="console"] .agentcol__tools,
 .console-view [data-flow="console"] .agentcol__startover,
-.console-view [data-flow="console"] > .agentcol-fold,
+[data-flow="console"] > .agentcol-fold,
 .console-view [data-flow="console"] .agentcol__controls,
 .console-view [data-flow="console"] .agentcol__fold { display: none; }
 /* Preset prompts already owns this complete list: Chat keeps only its next-useful-action chips. */
 .console-view [data-flow="console"] .agentcol__dock > .wtt__picker > :not(.wtt__hint) { display: none; }
 .console-view [data-flow="console"] .agentcol__dock > .wtt__picker:has(> .wtt__hint:empty) { display: none; }
-.console-view [data-flow="console"] > .agentcol-away { flex: none; position: static; top: auto; width: 100%; }
-.console-view [data-flow="console"] > .agentcol-fold > button, .console-view [data-flow="console"] > .agentcol-away > button { max-width: 100%; min-height: 44px; }
-.console-view [data-flow="console"] > .agentcol-away > button { writing-mode: horizontal-tb; }
+[data-flow="console"] > .agentcol-away { flex: none; position: static; top: auto; width: 100%; }
+[data-flow="console"] > .agentcol-fold > button, [data-flow="console"] > .agentcol-away > button { max-width: 100%; min-height: 44px; }
+[data-flow="console"] > .agentcol-away > button { writing-mode: horizontal-tb; }
 .console-view [data-flow="console"] .agentcol__body { flex: 1 0 10rem; min-height: 10rem; }
 .console-view [data-flow="console"] .agentcol__scroll { display: flex; flex-direction: column; min-height: 0; padding: 10px 12px; overflow-y: auto; }
 .console-view [data-flow="console"] .agentcol__scroll > .starters { margin: auto; }
@@ -165,7 +169,9 @@
 .console-view [data-flow="console"] .turn__answer > p { overflow-wrap: anywhere; }
 .console-view [data-flow="console"] .turn__tools { margin-top: 8px; }
 /* Oversized parked content scrolls in its own slot; the dock keeps the jump pill visible (#1143). */
-.console-view [data-flow="console"] .agentcol__dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: calc(min(50dvh, var(--console-workspace-height, var(--console-row-height, 37.5rem)) - 10rem)); overflow: visible; border-radius: 0; border-top-color: var(--console-border); background: var(--console-card); }
+.console-view [data-flow="console"] .agentcol__dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; border-radius: 0; border-top-color: var(--console-border); background: var(--console-card); }
+.console-view [data-flow="console"] > .agentcol-fold,
+.console-view [data-flow="console"] > .agentcol-away { display: none; }
 .console-view [data-flow="console"] .agentcol__dock > :not(.sr-only, .agentcol__jump, .agentcol__beat, .agentcol__panel) { flex: none; }
 .console-view [data-flow="console"] .agentcol__beat, .console-view [data-flow="console"] .agentcol__panel { flex: 0 1 auto; min-height: 0; max-height: calc(100dvh - 16rem); overflow-y: auto; }
 .console-view [data-flow="console"] .agentcol__compose { padding: 12px; }
@@ -315,7 +321,7 @@
   .console-chat { height: auto; min-height: 520px; flex: none; }
   .console-grid:not([data-seven-tracks]) > .console-collapsible:not([data-collapsed="true"]) { height: var(--console-panel-height, 600px); }
   .console-grid:not([data-seven-tracks]) > .console-collapsible[data-collapsed="true"] { height: max(44px, var(--console-row-height, 44px)); }
-  .console-view [data-flow="console"] .work { height: auto; flex: 1; }
+  .console-view [data-flow="console"] { height: auto; flex: 1; }
 }
 /* Actor surfaces stay opaque in every theme; luminous page text on a pale lane fill is unreadable. */
 @media (prefers-color-scheme: dark) {

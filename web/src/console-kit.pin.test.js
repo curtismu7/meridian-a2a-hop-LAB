@@ -4,7 +4,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = '8241392c8c0f0657167cf495f2872c9dbca4a7e9'
+const COMMIT = 'a7c10780140d55ddd0223e454deb38cda9877584'
 const WORK = path.resolve(process.cwd(), '..')
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT || path.resolve(WORK, '..', '..', 'AI-DEMO-Standalone')
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')

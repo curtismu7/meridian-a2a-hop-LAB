@@ -267,22 +267,36 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
   });
 
   test("Chat-only agent overrides never follow its shared host into Details, the phone sheet or outer Story", async () => {
-    fixture();
+    fixture({ composerStep: true });
     const host = await waitFor(() => {
-      const attached = document.querySelector("[data-flow]");
+      const attached = document.querySelector(".console-agent");
       expect(attached).not.toBeNull();
       return attached;
     });
-    expect(host).toHaveAttribute("data-flow", "console");
     expect(host).toHaveClass("console-agent");
+    expect(host).toHaveAttribute("data-flow", "console");
+    const agent = screen.getByTestId("agent-column");
+    // AgentSlot moves this same mounted agent outside the page's Console root.
+    // The layout it is moved into must carry the scope, and surrender it in Details.
+    expect(host.closest(".console-view")).toBe(screen.getByTestId("agent-run"));
+    expect(screen.getByTestId("agent-run")).toHaveAttribute("data-flow", "console");
+    expect(host.querySelector(".agentcol__dock").matches('[data-flow="console"] *')).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
-    expect(host).toHaveAttribute("data-flow", "details");
+    expect(host.closest(".console-view")).toBeNull();
+    expect(screen.getByTestId("agent-run")).toHaveAttribute("data-flow", "details");
+    expect(screen.getByTestId("agent-run")).not.toHaveClass("console-view");
+    expect(host.querySelector(".agentcol__dock").matches('[data-flow="console"] *')).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    expect(host.closest(".console-view")).toBe(screen.getByTestId("agent-run"));
+    expect(host.closest(".work")).toBe(screen.getByTestId("agent-run"));
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
     const selectors = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap((m) => m[1].split(",").map((s) => s.trim()));
     const compact = selectors.filter((s) => s.includes('data-flow="console"'));
     expect(compact.length).toBeGreaterThan(30);
-    expect(compact.every((s) => s.startsWith(".console-view "))).toBe(true); // includes phone-sheet detach and outer Story
-    expect(selectors.some((s) => /(^|\s)\.console-agent(?:\s|$|[:.[])/.test(s))).toBe(false);
+    // The same persistent host matches while Console and surrenders every Chat-only
+    // rule in Details; the transparent wrapper and detached controls remain covered.
+    expect(compact.every((s) => s.startsWith('[data-flow="console"]') || s.startsWith('.console-view [data-flow="console"]'))).toBe(true); // includes the moved host, phone-sheet detach and outer Story
+    expect(selectors.filter((s) => /(^|\s)\.console-agent(?:\s|$|[:.[])/.test(s))).toEqual([".console-agent"]);
   });
 
   test("System dark uses the explicit Dark palette, including nested Chat and evidence", () => {
@@ -310,8 +324,8 @@ describe("29.1-29.3: one persistent agent, Console default, one shell", () => {
     fixture({ agent: <AgentColumn agent={{ name: "Recovery agent" }} composer={{ kind: "chat", onSubmit: vi.fn() }} /> });
     // jsdom has no ancestor layout or visibility inheritance; read the Console-scoped declaration explicitly.
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
-    expect(css).toMatch(/\.console-view \[data-flow="console"\][^{]*\.agentcol__startover,\n[\s\S]*?\{ display: none; \}/);
-    expect(css).toMatch(/\.console-view \[data-flow="console"\][^{]*\.agentcol__fold \{ display: none; \}/);
+    expect(css).toMatch(/\[data-flow="console"][^{]*\.agentcol__startover,\n[\s\S]*?\{ display: none; \}/);
+    expect(css).toMatch(/\[data-flow="console"][^{]*\.agentcol__fold \{ display: none; \}/);
     expect(screen.queryByTestId("start-over")).toBeNull();
     expect(screen.queryByTestId("agent-status")).toBeNull();
     expect(screen.getByTestId("agent-column")).toBeVisible();
@@ -983,19 +997,23 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(f.onAsk).not.toHaveBeenCalled();
   });
 
-  test("oversized parked content scrolls inside a bounded dock without clipping Send or Jump to latest", () => {
+  test("oversized parked content scrolls in its own slot without a fixed dock cap clipping Send or Jump to latest", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const base = readFileSync(join(process.cwd(), "src/agent-run/agent-run.css"), "utf8");
+    // Keep the generic bounded dock for standalone agents and pop-out windows;
+    // exclude only the two Console host shapes (which are not dock ancestors).
+    expect(base).toContain('.agentcol__dock:not([data-flow="console"] *)');    expect(base).not.toMatch(/(^|\n)\s*\.agentcol__dock \{[^}]*max-height/);
     const workspace = css.match(/^\.console-grid \{([^}]*)\}/m)?.[1] || "";
     expect(workspace).toMatch(/height: var\(--console-workspace-height, var\(--console-row-height, 600px\)\)/);
     const rule = css.match(/\.console-view \[data-flow="console"\] \.agentcol__dock \{([^}]*)\}/)?.[1] || "";
     const body = css.match(/\.console-view \[data-flow="console"\] \.agentcol__body \{([^}]*)\}/)?.[1] || "";
     const parked = css.match(/\.console-view \[data-flow="console"\] \.agentcol__beat, \.console-view \[data-flow="console"\] \.agentcol__panel \{([^}]*)\}/)?.[1] || "";
-    // A fixed 600/520px Chat cannot admit intrinsic 1300px dock content. Its children scroll;
-    // the dock itself does not hide the absolutely anchored jump pill.
+    // Only the parked content is capped and scrollable. The dock itself must not
+    // clip the absolutely anchored jump pill (#1143; Console standard section 2).
     expect(rule).toMatch(/display: flex/);
     expect(rule).toMatch(/flex: 0 1 auto/);
-    expect(rule).toMatch(/max-height: calc\(min\(50dvh, var\(--console-workspace-height, var\(--console-row-height, 37\.5rem\)\) - 10rem\)\)/);
-    expect(rule).toMatch(/overflow: visible/);
+    expect(rule).not.toMatch(/(?:^|;)\s*max-height\s*:/);
+    expect(rule).not.toMatch(/(?:^|;)\s*overflow\s*:/);
     expect(body).toMatch(/flex: 1 0 10rem/);
     expect(body).toMatch(/min-height: 10rem/);
     expect(parked).toMatch(/flex: 0 1 auto/);
@@ -1043,7 +1061,7 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(css).toContain(".console-grid > .console-collapsible { height: min(var(--console-panel-height, 600px), var(--console-row-height, 600px)); }");
     expect(css).toContain('.console-grid:not([data-seven-tracks]) > .console-collapsible:not([data-collapsed="true"]) { height: var(--console-panel-height, 600px); }');
     expect(css).toContain('.console-grid:not([data-seven-tracks]) > .console-collapsible[data-collapsed="true"] { height: max(44px, var(--console-row-height, 44px)); }');
-    expect(css).toContain('.console-view [data-flow="console"] .work { height: auto; flex: 1; }');
+    expect(css).toContain('.console-view [data-flow="console"] { height: auto; flex: 1; }');
     const trace = screen.getByRole("region", { name: "Agent activity" });
     const tokens = screen.getByRole("region", { name: "Active Tokens" });
     fireEvent.click(screen.getByRole("button", { name: "Collapse Agent activity" }));
