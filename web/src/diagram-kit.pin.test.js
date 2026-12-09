@@ -1,5 +1,5 @@
 // The vendored diagram kit (src/diagram-kit) must stay byte for byte what diagram-kit.sha256 pins, from the
-// AI-DEMO-Standalone integration commit recorded in the preparation spec. Re-pin after kit PR #1162 merges.
+// AI-DEMO-Standalone integration commit recorded in the preparation spec. Re-pin when a later canonical kit is re-vendored.
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";

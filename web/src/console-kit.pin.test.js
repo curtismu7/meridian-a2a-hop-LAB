@@ -6,11 +6,14 @@ import { describe, expect, it } from 'vitest'
 
 const COMMIT = 'a7c10780140d55ddd0223e454deb38cda9877584'
 const WORK = path.resolve(process.cwd(), '..')
-const META = process.env.MERIDIAN_CANONICAL_CHECKOUT || path.resolve(WORK, '..', '..', 'AI-DEMO-Standalone')
+// Required both locally and in CI: never assume a particular sibling directory.
+const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit a7c10780140d55ddd0223e454deb38cda9877584 (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
-  if (!existsSync(path.join(META, '.git'))) throw new Error(`Pinned canonical checkout and commit are required offline: ${META} @ ${COMMIT}`)
+  if (!META) throw new Error(canonicalError)
+  if (!existsSync(path.join(META, '.git'))) throw new Error(`${canonicalError} Not a Git checkout: ${META}`)
   const result = spawnSync('git', ['-C', META, 'show', `${COMMIT}:${relative}`], { encoding: null, maxBuffer: 10 * 1024 * 1024 })
   if (result.status !== 0) throw new Error(`Cannot read the pinned canonical ${name}`)
   return result.stdout
