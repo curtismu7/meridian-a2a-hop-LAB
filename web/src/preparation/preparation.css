@@ -16,7 +16,7 @@
 [data-testid="preparation-view"] .evcol__head { min-width: 0; }
 /* Sequence nests the same detail panel as FlowView: apply its existing narrow
    container rule here too, rather than overlapping two columns in a side rail. */
-[data-testid="preparation-view"] .evcol__panel:has(> [data-testid="sequence-view"]) { container: flow-detail / inline-size; }
+[data-testid="preparation-view"] .evcol__panel > .evcol__view:has([data-testid="sequence-view"]) { container: flow-detail / inline-size; }
 /* A long tool name has no natural break. Bound the implicit text track so the
    narrative cannot paint into the adjacent request/response column. */
 [data-testid="preparation-view"] .sdp__col { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
@@ -45,10 +45,7 @@
   [data-testid="preparation-view"] .console-diagram .tp-canvas[data-compact="true"] { height: auto; flex: 1; }
   [data-testid="preparation-view"] .console-grid { height: auto; grid-template-rows: none; overflow: visible; }
   [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) > .console-chat { min-height: 0; }
-  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol { height: auto; }
-  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol__body { flex: none; min-height: 0; }
-  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .agentcol__scroll { flex: none; min-height: 0; }
-  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .ca-slot { flex: none; }
+  /* Kit-owned chat sizing stays intact; prompts follow the lab's graph order. */
   [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .starters { margin: 0; padding: 0; }
   [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .starters > .ping-spinner { display: none; }
   [data-testid="preparation-view"] .console-flow-legend,

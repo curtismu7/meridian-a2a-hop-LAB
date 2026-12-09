@@ -192,7 +192,7 @@ describe('Console first preparation', () => {
 
   it('keeps the introduction compact and selects the kit-supported short diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('240px')
+    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:400|360)px;/s)
@@ -507,10 +507,29 @@ describe('Console first preparation', () => {
     view.unmount()
   })
 
-  it('8: the Sequence detail container and long narratives cannot overlap the request column', () => {
+  it('8: the Sequence Detail panel shares its container and long narratives cannot overlap the request column', () => {
     const prepared = readFileSync('src/preparation/preparation.css', 'utf8')
-    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.evcol__panel:has\(> \[data-testid="sequence-view"\]\)\s*\{\s*container:\s*flow-detail \/ inline-size;/)
+    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.evcol__panel > \.evcol__view:has\(\[data-testid="sequence-view"\]\)\s*\{\s*container:\s*flow-detail \/ inline-size;/)
     expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.sdp__col\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*overflow-wrap:\s*anywhere;/)
+  })
+
+  it('8: renders Sequence Detail inside the actual sequence view container', async () => {
+    const refused = { ...completed, hops: [...completed.hops.filter((hop) => hop.id !== 'mcp-payouts'), { id: 'mcp-payouts', n: 6, title: 'Token -> MCP: query_account_payouts', actors: [] }], trace: [...completed.trace, { id: 'd1', hopId: 'mcp-payouts', status: 'refused', reason: 'The door refused this tool.', detail: { request: { method: 'POST', tool: 'query_account_payouts' }, response: { status: 403 }, gatewayContacted: true, resultSource: 'gateway' } }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: refused })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show details' }))
+    const sequence = await screen.findByTestId('sequence-view')
+    const view = sequence.closest('.evcol__view')
+    const detail = view.querySelector('[data-testid="step-detail"]')
+    expect(view).not.toBeNull()
+    expect(view).toContainElement(detail)
+    expect(view.parentElement).toHaveClass('evcol__panel')
+    expect(readFileSync('src/preparation/preparation.css', 'utf8')).toMatch(/\.evcol__panel > \.evcol__view:has\(\[data-testid="sequence-view"\]\) \{ container: flow-detail \/ inline-size; \}/)
+    // The fixture has sign-in plus the refused door, not six reported hops.
+    fireEvent.click(await screen.findByTestId('sequence-call-2'))
+    const denied = await screen.findByTestId('step-detail')
+    expect(denied).toHaveAttribute('aria-label', 'Step 2 detail')
+    expect(view).toContainElement(denied)
   })
 
   it('keeps the agent, conversation and draft mounted between Console and Details', async () => {

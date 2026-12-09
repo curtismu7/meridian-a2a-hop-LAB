@@ -15,10 +15,11 @@ describe('configured deterministic Mock twins', () => {
     const runs = await mockRuns()
     expect(runs.map((run) => run.useCase)).toEqual(['recent-payouts', 'account-balance', 'guest-payment', 'no-specialist'])
     // Console projection records actual attempts, never synthetic not-run hops.
-    expect(runs.filter((run) => ['recent-payouts', 'account-balance'].includes(run.useCase)).every((run) => run.hops.length === 4)).toBe(true)
+    expect(runs.filter((run) => ['recent-payouts', 'account-balance'].includes(run.useCase)).every((run) => run.hops.length === 6)).toBe(true)
     expect(runs.find((run) => run.useCase === 'no-specialist').hops).toHaveLength(4)
     expect(runs.find((run) => run.useCase === 'guest-payment').hops).toHaveLength(6)
-    expect(runs.filter((run) => run.useCase !== 'guest-payment').every((run) => run.hops.filter((hop) => hop.n !== 7).length === 4)).toBe(true)
+    expect(runs.filter((run) => !['guest-payment', 'no-specialist'].includes(run.useCase)).every((run) => run.hops.filter((hop) => hop.n !== 7).length === 6)).toBe(true)
+    expect(runs.find((run) => run.useCase === 'no-specialist').hops.filter((hop) => hop.n !== 7)).toHaveLength(4)
     expect(runs.find((run) => run.useCase === 'guest-payment').hops.filter((hop) => hop.verdict !== 'skip')).toHaveLength(6)
     expect(runs.filter((run) => run.useCase !== 'guest-payment').every((run) => run.outcome === 'RESULT')).toBe(true)
     expect(runs.find((run) => run.useCase === 'guest-payment')).toMatchObject({ outcome: 'DENY' })
@@ -81,14 +82,14 @@ describe('reviewed recording boundary', () => {
   it('keeps capture closed while the pinned catalog prose fails the published Mock-text gate', async () => {
     const runs = await Promise.all(CONSOLE_PRESETS.map((preset) => mockRun(preset.id)))
     const rows = checkMockText(runs, { cast: [], realHosts: ['test.invalid'], extraClaims: [] })
-    // Seven catalog request-secret rows and four door refusal bearer-token rows
-    // still block capture. Formerly enriched not-run hops added nine stale rows;
-    // neither canonical enrichment nor its removed curl fallback supplies them.
-    expect(runs.filter((run) => ['recent-payouts', 'account-balance'].includes(run.useCase)).every((run) => run.hops.length === 4)).toBe(true)
+    // Seven catalog request-secret rows and six successful-tool bearer-token
+    // rows still block capture. Item 10's successful guest-payment action adds
+    // two rows versus the former premature stop; capture remains closed.
+    expect(runs.filter((run) => ['recent-payouts', 'account-balance'].includes(run.useCase)).every((run) => run.hops.length === 6)).toBe(true)
     expect(runs.find((run) => run.useCase === 'no-specialist').hops).toHaveLength(4)
     expect(runs.find((run) => run.useCase === 'guest-payment').hops).toHaveLength(6)
     // Keep capture closed; do not alter the vendored catalog to hide failures.
-    expect(rows).toHaveLength(11)
+    expect(rows).toHaveLength(13)
     expect(rows.every((row) => /^recording\.hops\[(?:3|4|5|6)\]\.spec\.\[key\]$/.test(row.where))).toBe(true)
     expect(rows.every((row) => /credential/.test(row.rule))).toBe(true)
   })

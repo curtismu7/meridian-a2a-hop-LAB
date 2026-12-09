@@ -89,6 +89,17 @@ describe('Console evidence projection', () => {
     expect(laterSignIn.tokens).toEqual([newerPerson])
   })
 
+  it('retains all six specific hop titles after catalog enrichment', () => {
+    const steps = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts'].map((id, n) => ({ id, n: n + 1, title: id === 'mcp-payouts' ? 'Token -> MCP: query_account_payouts' : `Lab hop ${n + 1}` }))
+    const trace = steps.map(({ id }, n) => ({ id: `hop-${n}`, hopId: id, status: id === 'mcp-payouts' ? 'refused' : 'completed', detail: {} }))
+    const hops = evidenceForTrace({ source: 'mock', hops: steps, trace }, trace.map((entry) => entry.id))
+    expect(hops.map((hop) => hop.title)).toEqual([...steps.slice(0, 5).map((step) => step.title), 'Token -> MCP: query_account_payouts'])
+    expect(hops.map((hop) => hop.label)).toEqual(hops.map((hop) => hop.title))
+    expect(hops.map((hop) => hop.narrative)).toEqual(hops.map((hop) => hop.title))
+    expect(hops.some((hop) => hop.title === 'Agent token (live)')).toBe(false)
+    expect(hops[5].verdict).toBe('deny')
+  })
+
   it('reports results without claiming an authorization permit', () => {
     expect(replyForAction({ ok: true, reason: 'awaiting-sign-in' }, data).text).toMatch(/sign in/i)
     expect(replyForAction({ ok: true }, data, null, ['s1', 'd1', 'm1']).text).toMatch(/local backends/i)

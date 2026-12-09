@@ -147,6 +147,11 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
     const person = personClaims.get(entry.id)
     if (person && hop.request?.body) hop.request.body.subject_token = decodedToken(person)
     const enriched = enrichHop(hop, catalog, {}, { names: ACTOR_NAMES })
+    // Enrichment supplies the generic catalog explanation. Preserve this
+    // journal attempt's specific title in all three lab display fields.
+    enriched.title = hop.title
+    enriched.label = hop.label
+    enriched.narrative = hop.narrative
     // Redacted token evidence is projected into an allow-listed request token
     // below; the response's legacy claims wrapper stays for Step Detail.    // hopDetail owns the first redaction pass and always masks composite token
     // fields. Restore only this adapter's fixed raw:null decoded projection;
