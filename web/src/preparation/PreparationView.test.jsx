@@ -148,6 +148,14 @@ describe('Console first preparation', () => {
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
   })
 
+  it('separates actor descriptions in every mounted request-flow graph', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('console-diagram-canvas')
+    expect(document.querySelector('[data-testid="console-diagram-canvas"]')).toHaveTextContent('Signs in once; Never sees a token')
+    expect(document.querySelector('[data-testid="console-diagram-canvas"]')).not.toHaveTextContent('Signs in onceNever sees a token')
+    expect(document.querySelector('.console-host[hidden] + .page #delegation-chain')).toBeNull()
+  })
+
   it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')

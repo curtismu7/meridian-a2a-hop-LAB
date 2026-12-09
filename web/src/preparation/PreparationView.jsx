@@ -314,7 +314,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       'payouts-door': 'Privilege door',
     }
     const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
-      ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast),
+      ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast).join('; '),
     }))
     return { nodes, edges: [], steps: studio.steps }
   }, [])
