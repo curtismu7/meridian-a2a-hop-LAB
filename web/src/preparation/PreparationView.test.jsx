@@ -153,7 +153,8 @@ describe('Console first preparation', () => {
     expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
-    expect(css).toMatch(/\.console-diagram__canvas\s*\{\s*min-height:\s*400px;\s*\}/)
+    expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:400|360)px;/s)
+    expect(screen.getByTestId('composer-send')).toBeInTheDocument()
     for (const step of document.querySelectorAll('.console-journey > li')) expect(step.textContent.length).toBeLessThan(125)
   })
 
