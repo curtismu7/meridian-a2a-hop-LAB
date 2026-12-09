@@ -6,7 +6,7 @@ import { AIRLINE } from './brand/airlineBrand.js'
 // credentials their environment is actually configured with.
 export default function SignInForm({ flowStatus, demoUser, onSubmit }) {
   return (
-    <section className="hop" data-testid="sign-in-form">
+    <div className="hop" data-testid="sign-in-form">
       <header className="hop-head">
         <h2>{`Sign in to ${AIRLINE.name}`}</h2>
       </header>
@@ -32,6 +32,6 @@ export default function SignInForm({ flowStatus, demoUser, onSubmit }) {
           Sign in
         </button>
       </form>
-    </section>
+    </div>
   )
 }

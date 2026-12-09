@@ -108,7 +108,7 @@ describe('Console first preparation', () => {
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
-    expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(await screen.findByTestId('agent-evidence-main')).toHaveProperty('tagName', 'SECTION')
     expect(screen.getByTestId('agent-column')).toBe(agentNode)
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
