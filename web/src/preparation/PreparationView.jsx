@@ -103,19 +103,12 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }, [live.done, live.skipped, live.revealed, run.hops.length, run.key])
 
   const picker = useMemo(() => ({
-    label: 'All prompts', fillInput: false,
+    label: 'All prompts', fillInput: true,
     groups: (data.promptCategories || []).map((group) => ({
       label: group.title,
-      items: (group.prompts || []).map((preset) => ({ id: preset.id, text: preset.text || preset.label || preset.intent, onPick: () => askPreset(preset.text || preset.label || preset.intent) })),
+      items: (group.prompts || []).map((preset) => ({ id: preset.id, text: preset.text || preset.label || preset.intent })),
     })),
   }), [data.promptCategories])
-
-  function askPreset(text) {
-    // The preset adapter owns a synchronous lock across its draft render. React
-    // state alone cannot exclude the second activation in a double click.
-    if (sending.current) return
-    void submit(text)
-  }
 
   async function submit(value = draftRef.current) {
     const said = typeof value === 'string' ? value.trim() : ''
@@ -366,7 +359,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   return <section ref={viewRef} id="preparation-main" aria-label="Payouts concierge Console" data-testid="preparation-view">
     {restoration?.runKey === run.key && <div className="notice restored-run-note" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
+    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
       // App's shellBar.onReset delegates to generation-guarded startOver through
     // resetRef; the layout therefore receives no second direct event bridge.
     layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}

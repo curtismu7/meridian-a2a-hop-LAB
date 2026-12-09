@@ -1,6 +1,9 @@
 import { createContext, useContext, useLayoutEffect, useRef } from "react";
 
 // One mounted agent host can move between shells without remounting the agent.
+// ConsoleViews also publishes its preset requests here: the mounted AgentColumn resolves
+// them through its existing fillInput -> requestSubmit path, not a second send engine.
+export const AgentPresetContext = createContext(null);
 // ConsumerViews keeps its own three-view routing; ConsoleViews uses only this slot contract.
 const SlotAttach = createContext(null);
 export const AgentSlotProvider = SlotAttach.Provider;

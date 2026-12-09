@@ -1,4 +1,4 @@
-import { cloneElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { cloneElement, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ToolCallLine from "./ToolCallLine";
 import TurnSteps from "./TurnSteps";
@@ -12,6 +12,7 @@ import { norm, tryNext } from "./tryNext";
 import { BUSY, BeatHost } from "./beatHost";
 import { labKey, readJSON, stepsKey, writeJSON } from "./agentPlacement";
 import { useConsumerView } from "./consumerView";
+import { AgentPresetContext } from "./AgentSlot";
 import { clearChat } from "./chatResume";
 
 // The agent column of the standard agent-run page: header, the Now line, starter or chat turns, a footer (chips), and the composer. It is presentational
@@ -133,7 +134,7 @@ const busyOf = (composer, turns) => Boolean((composer && composer.running) || tu
 
 const PICK_SEND_MS = 600; // long enough to see the picked words in the input before they go
 
-function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason = "" }) {
+function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason = "", preset = null }) {
   const hintId = useId();
   const busy = busyOf(composer, turns) || beatOpen || Boolean(blockedReason);
   const [own, setOwn] = useState("");
@@ -141,23 +142,45 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
   const draft = useRef("");
   const form = useRef(null);
   const fillOnly = useRef(false); // the chosen pick's own mode; console presets use the ordinary auto-send fill
+  const pickerCancel = useRef(null);
   const [picked, setPicked] = useState(null); // a picked prompt waiting in the input to be sent
   const shown = composer.value !== undefined ? composer.value : own;
+  const previousPreset = useRef(null);
+  useEffect(() => {
+    // Releasing Console's pending request also cancels its already filled pick. The picked
+    // timer must not restart as an ordinary picker fill when the preset context disappears.
+    if (previousPreset.current && !preset) {
+      pickerCancel.current?.();
+      setPicked(null);
+      previousPreset.current.cancel?.();
+    }
+    previousPreset.current = preset;
+  }, [preset]);
   useEffect(() => {
     if (picked === null) return undefined;
-    if (shown !== picked) { setPicked(null); return undefined; }
+    // A cancelled Console request may never re-arm when its run becomes idle again.
+    if (busy) { pickerCancel.current?.(); setPicked(null); preset?.cancel?.(); return undefined; }
+    if (shown !== picked) { pickerCancel.current?.(); setPicked(null); preset?.cancel?.(); return undefined; }
     // fillOnly is the explicit editable-draft opt-out; ordinary fillInput still uses Send's path and blocks.
-    const timer = setTimeout(() => { setPicked(null); if (!fillOnly.current) form.current?.requestSubmit(); }, PICK_SEND_MS);
-    return () => clearTimeout(timer);
-  }, [picked, shown]);
+    const timer = setTimeout(() => {
+      pickerCancel.current = null;
+      setPicked(null);
+      preset?.done?.();
+      if (!fillOnly.current && !busy) form.current?.requestSubmit();
+    }, PICK_SEND_MS);
+    pickerCancel.current = () => { clearTimeout(timer); pickerCancel.current = null; };
+    return () => { pickerCancel.current?.(); preset?.cancel?.(); };
+  }, [picked, shown, busy]);
   useEffect(() => {
     if (!composer.pickerRef) return undefined;
     composer.pickerRef.current = {
       fill(value, keepDraft = false) { fillOnly.current = keepDraft; setPos(null); draft.current = value; setText(value); setPicked(value); },
-      clear() { setPos(null); setPicked(null); setText(""); },
+      cancel() { pickerCancel.current?.(); setPos(null); setPicked(null); },
+      clear() { pickerCancel.current?.(); setPos(null); setPicked(null); setText(""); },
     };
-    return () => { composer.pickerRef.current = null; };
+    return undefined;
   });
+  useEffect(() => () => { if (composer.pickerRef) composer.pickerRef.current = null; }, [composer.pickerRef]);
   const own_ = useRef(null);
   const input = inputRef || own_;
   const inputId = composer.inputId || "composer-input"; // two agent columns on one page pass different ids
@@ -214,7 +237,7 @@ function Composer({ composer, turns, inputRef, beatOpen = false, blockedReason =
           {sug.items.map((i) => <option key={i.id} value={i.id}>{i.text}</option>)}
         </select>
       )}
-      <form ref={form} className={`composer${composer.multiLine ? " composer--multiline" : ""}`} onSubmit={submit}>
+      <form ref={form} className={`composer${composer.multiLine ? " composer--multiline" : ""}`} data-preset-pending={preset ? "" : undefined} onSubmit={submit}>
         <label className="sr-only" htmlFor={inputId}>Message the agent</label>
         {composer.multiLine ? <textarea id={inputId} ref={input} value={text} maxLength={composer.maxLength} rows={3} data-testid="composer-input"
           onChange={(e) => { setPos(null); setText(e.target.value); }} onKeyDown={keys} placeholder={composer.placeholder} /> : <input id={inputId} ref={input} type="text" value={text} maxLength={composer.maxLength} autoComplete="off" data-testid="composer-input"
@@ -338,6 +361,8 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
   const starter = consumer && cv.starter ? cv.starter : labStarter;
   // Criterion 24: where the column sits (dock, float, own window) comes from AgentRunLayout; without it the column is always docked.
   const pl = useAgentPlace();
+  const consolePreset = useContext(AgentPresetContext);
+  const pendingPreset = pl?.view === "console" ? consolePreset : null;
   const floating = pl?.place === "float";
   const inWindow = pl?.place === "window";
   // Inside AgentRunLayout the layout's fold props win over the column's own, as they did when the layout cloned the column.
@@ -542,11 +567,11 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
   }, [Boolean(beat)]);
   const focusInput = () => { if (inputRef.current) inputRef.current.focus(); };
   const fillPicker = useRef(null);
-  const fillInput = (text) => {
+  const fillInput = (text, fillOnly = picker?.fillOnly) => {
     // A picker is before the composer, so on the very first pick its effect has not published
     // the setter yet. Controlled composers already have onChange; fall back to the DOM setter,
     // including React's value tracker and a real input event.
-    if (fillPicker.current) fillPicker.current.fill(text, picker?.fillOnly);
+    if (fillPicker.current) fillPicker.current.fill(text, fillOnly);
     else if (composer?.onChange) composer.onChange(text);
     else if (inputRef.current) {
       const proto = Object.getPrototypeOf(inputRef.current);
@@ -557,6 +582,22 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
     }
     focusInput();
   };
+  const consumedPresetId = useRef(null);
+  useEffect(() => {
+    if (pl?.view !== "console" && consolePreset) {
+      fillPicker.current?.cancel(); // stop a pending Send but keep the visitor's edited draft
+      consolePreset.cancel?.();
+      return;
+    }
+    if (!consolePreset?.text || consumedPresetId.current === consolePreset.id) return;
+    // Resolve a Console preset in the mounted composer's effect phase only after its host
+    // slot has attached. The Composer owns the visible-fill timeout and completion/cancel notice.
+    // An interrupted request retains this id even if a busy prop releases its lock before
+    // the context clears; it must not refill or re-arm on a later idle render.
+    consumedPresetId.current = consolePreset.id;
+    // Console presets always auto-send; a fill-only picker choice must not leak into this contract.
+    fillInput(consolePreset.text, false);
+  }, [consolePreset, pl?.view]); // eslint-disable-line react-hooks/exhaustive-deps -- a request is consumed once, not on every controlled draft render
 
   // Criterion 25: "Show each step" (remembered per lab; on while Story runs, without overwriting the choice) and Start over.
   const labId = foldContext.labId;
@@ -719,7 +760,7 @@ export default function AgentColumn({ agent, status = "ready", now: nowProp, bea
         {panel && <div className="agentcol__panel" data-testid="agent-panel-slot">{panel}</div>}
         {foot ? <div className="agentcol__foot">{foot}</div> : chips && chips.items.length > 0 && <Chips chips={chips} used={used} busy={promptsBusy} focusInput={composer && composer.kind !== "run" ? focusInput : null} />}
         {picker && <Picker picker={picker} used={used} busy={promptsBusy} focusInput={composer && composer.kind !== "run" ? focusInput : null} fillInput={fillInput} />}
-        {composer && <div className="agentcol__compose"><Composer composer={{ ...composer, pickerRef: fillPicker }} turns={turns} inputRef={inputRef} beatOpen={Boolean(beat)} blockedReason={modalWhy} /></div>}
+        {composer && <div className="agentcol__compose"><Composer composer={{ ...composer, pickerRef: fillPicker }} turns={turns} inputRef={inputRef} beatOpen={Boolean(beat)} blockedReason={modalWhy} preset={pendingPreset} /></div>}
       </div>
     </section>
   );

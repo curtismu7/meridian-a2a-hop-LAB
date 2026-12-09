@@ -241,9 +241,9 @@ export function compactRouteClear(route, from, to, size = { width: 190, height: 
 }
 
 // The arrow and its head share the actor/state stroke; Console no longer misrepresents issuer traffic as agent traffic.
-const consoleStroke = (hop, compact = false) => ["deny", "error"].includes(hop?.verdict) ? "var(--console-guard)"
+const consoleStroke = (hop) => ["deny", "error"].includes(hop?.verdict) ? "var(--console-guard)"
   : ["held", "obligation"].includes(hop?.verdict) ? "var(--lane-idp)"
-    : laneStroke(["poppy-discovery", "poppy-session-call"].includes(hop?.kind) ? "api" : compact && hop?.kind === "par" ? "idp" : hop?.from);
+    : laneStroke(hop?.from);
 
 // A supplied diagram has its own edge ids, but its passport still needs the actual run's request/response records.
 export function graphWithRunHops(graph, hops) {
@@ -276,12 +276,12 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     const sequence = ++fitSequence.current; // passport focus also cancels an automatic close fit
     if (options.nodes) return flow.fitView(options);
     if (canvasRoot.current) canvasRoot.current.dataset.fit = "false";
+    const expectedPaths = routeCount.current;
+    const key = routeKey.current;
+    const isCurrent = () => sequence === fitSequence.current && key === routeKey.current && expectedPaths === routeCount.current;
     return (async () => {
-      if (suppliedGraph) return compactSuppliedGraph(flow, canvasRoot.current, options);
+      if (suppliedGraph) return compactSuppliedGraph(flow, canvasRoot.current, { ...options, isCurrent });
       await flow.fitView({ padding: 0.12, duration: 0, maxZoom: 1, minZoom: CONSOLE_FIT_ZOOM });
-      const expectedPaths = routeCount.current;
-      const key = routeKey.current;
-      const isCurrent = () => sequence === fitSequence.current && key === routeKey.current && expectedPaths === routeCount.current;
       const fitted = await fitConsoleRoutes(flow, canvasRoot.current, { minZoom: CONSOLE_FIT_ZOOM, ...options, expectedPaths, isCurrent });
       if (canvasRoot.current && isCurrent()) canvasRoot.current.dataset.fit = String(fitted);
       return fitted;
@@ -402,14 +402,15 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     const shownMembers = futureEdges ? members.filter((hop) => seenSet.has(hop.n)) : members;
     const shownRefusal = shownMembers.find((hop) => ["deny", "error"].includes(hop.verdict));
     const shownHold = shownMembers.find((hop) => ["held", "obligation"].includes(hop.verdict));
-    const visualHop = shownRefusal || (!shownMembers.length ? h : shownHold || h);
+    // Geometry comes from the group's first hop, but its unrevealed verdict must not leak into the route's colour.
+    const visualHop = shownRefusal || (!shownMembers.length ? { ...h, verdict: undefined } : shownHold || shownMembers[0]);
     const now = revealed && members.some((hop) => nowN === hop.n);
-    const stroke = fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop);
+    const stroke = fitRoutes ? consoleStroke(visualHop) : stepStroke(visualHop);
     return {
-      // Console shows unrevealed geometry dashed and faded in the actor colour; only a revealed hop can be lit, selected or refused.
+      // A pending route is dashed in its sender's lane; only a revealed hop can be lit, selected or refused.
       id: `h${h.n}`, source: h.from, target: h.to, sourceHandle: `s-${a}`, targetHandle: `t-${b}`, type: "arrow", animated: now && !reduced,
       className: `tp-edge${fitRoutes ? " tp-edge--console" : ""}${now ? " tp-edge--now" : ""}${!revealed ? " tp-edge--future" : ""}${shownRefusal ? " tp-edge--deny" : ""}${!shownRefusal && shownHold ? " tp-edge--warn" : ""}`,
-      style: { "--lane": stroke }, data: { sag, straight }, // owner 2026-12-09: arrows carry their actor colour before the run too; dashed and faded still mean "not yet revealed"
+      style: { "--lane": stroke }, data: { sag, straight },
       markerEnd: { type: MarkerType.ArrowClosed, color: stroke },
     };
   });
@@ -421,8 +422,8 @@ function Canvas({ hops, shown, selected, onSelect, graph, JsonView, futureEdges 
     const commonKind = shownHops.length > 2 && new Set(shownHops.map((hop) => hop.kind)).size === 1;
     const summary = captions.length === 1 && commonKind && shownHops[0].kind === "request" ? `${shownHops.length} calls` : captions.length === 1 && commonKind && shownHops[0].kind === "response" ? `${shownHops.length} responses` : captions.join(" / ");
     const text = !shownHops.length ? "" : repeated ? `${summary} · steps ${shownHops.map((hop) => hop.n).join(", ")}` : fitRoutes ? diagramCaption(h, shortHopLabels) : `${h.n}. ${h.title}`;
-    const visualHop = shownHops.find((hop) => ["deny", "error"].includes(hop.verdict)) || shownHops.find((hop) => ["held", "obligation"].includes(hop.verdict)) || h;
-    return { id: `h${h.n}`, text, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || revealedHops.length > 0) && (groupHops || [h]).some((hop) => nowN === hop.n), dim: futureEdges && !revealedHops.length, style: { "--lane": futureEdges && !revealedHops.length ? "var(--console-unused-edge)" : fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop) }, at: phone && fitRoutes && !repeated ? phoneLabelAt(h, steps, hasSuppliedPositions, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 };
+    const visualHop = shownHops.find((hop) => ["deny", "error"].includes(hop.verdict)) || shownHops.find((hop) => ["held", "obligation"].includes(hop.verdict)) || (shownHops.length ? shownHops[0] : { ...h, verdict: undefined });
+    return { id: `h${h.n}`, text, source: h.from, target: h.to, sourceHandle: edges[k].sourceHandle, targetHandle: edges[k].targetHandle, sag: routes[k].sag, active: (!futureEdges || revealedHops.length > 0) && (groupHops || [h]).some((hop) => nowN === hop.n), dim: futureEdges && !revealedHops.length, style: { "--lane": fitRoutes ? consoleStroke(visualHop, compact) : stepStroke(visualHop) }, at: phone && fitRoutes && !repeated ? phoneLabelAt(h, steps, hasSuppliedPositions, poppyFlow) : undefined, prefer: routes[k].sag ? 0 : isReply(steps, i) ? 16 : hasReply(steps, i) ? -16 : 0 };
   });
   const actions = useMemo(() => ({
     open: (id) => setOpen(id), close: () => setOpen(null),
@@ -595,11 +596,13 @@ function suppliedViewport(flow, root) {
 }
 
 export async function compactSuppliedGraph(flow, root, options = {}) {
+  if (options.isCurrent && !options.isCurrent()) return false;
   const { viewport } = suppliedViewport(flow, root);
   if (!viewport) return false;
   await flow.setViewport(viewport, { duration: options.duration ?? 0 });
-  if (root) root.dataset.fit = "true";
-  return true;
+  const current = !options.isCurrent || options.isCurrent();
+  if (root && current) root.dataset.fit = "true";
+  return current;
 }
 
 function routeViewport(flow, root, svgBoxes, options) {

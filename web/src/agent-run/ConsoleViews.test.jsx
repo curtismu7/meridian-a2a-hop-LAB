@@ -9,14 +9,14 @@ import { AgentSlot } from "./AgentSlot";
 import AgentColumn from "./AgentColumn";
 import AgentRunLayout from "./AgentRunLayout";
 import ShellBar from "../top-menu/ShellBar";
-import TopologyView, { compactConsoleLayout, compactRouteClear, consoleLegend, consoleRoute, diagramCaption, fitConsoleRoutes, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
+import TopologyView, { compactConsoleLayout, compactRouteClear, compactSuppliedGraph, consoleLegend, consoleRoute, diagramCaption, fitConsoleRoutes, phoneLabelAt, topologyForConsole, ConsoleRouteFit } from "./TopologyView";
 import { tokensOf } from "./tokenChain";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const rf = vi.hoisted(() => ({ fitView: vi.fn(() => Promise.resolve(true)), setViewport: vi.fn(() => Promise.resolve(true)), getViewport: () => ({ x: 0, y: 0, zoom: 1 }), getNodes: () => [], remeasure: vi.fn() }));
-const media = vi.hoisted(() => ({ compact: false, reduced: true }));
+const media = vi.hoisted(() => ({ compact: false, reduced: true, short: false }));
 
 vi.mock("@xyflow/react", async (importOriginal) => {
   const actual = await importOriginal();
@@ -25,7 +25,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   return {
     Background: () => null, BackgroundVariant: { Dots: "dots" }, Controls: () => <span data-testid="inherited-zoom-controls" />, getBezierPath: actual.getBezierPath, getViewportForBounds: actual.getViewportForBounds,
     Handle: () => null, MarkerType: { ArrowClosed: "arrow" }, Panel: ({ children }) => <div>{children}</div>, Position: { Top: "top", Bottom: "bottom", Left: "left", Right: "right" },
-    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-edge-classes">{edges.map((e) => `${e.id}:${e.className}`).join(",")}</span><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.sub || ""}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}:${e.className || ""}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
+    ReactFlow: ({ nodes = [], edges = [], nodeTypes, children }) => <div data-testid="console-topology-mock"><div><svg>{children}</svg></div><span data-testid="console-edge-classes">{edges.map((e) => `${e.id}:${e.className}`).join(",")}</span><span data-testid="console-nodes">{nodes.map((n) => `${n.id}:${n.position.x},${n.position.y}:${n.data?.state || "seen"}:${n.data?.sub || ""}:${n.data?.refused ? "refused" : ""}`).join(",")}</span><span data-testid="console-edges">{edges.map((e) => `${e.id}:${e.sourceHandle}>${e.targetHandle}:${e.data?.sag || 0}:${e.className || ""}`).join(",")}</span><span data-testid="console-edge-styles">{edges.map((e) => `${e.id}:${e.style["--lane"]}:${e.markerEnd?.color || ""}`).join(",")}</span>{nodes.map((n) => { const Node = nodeTypes[n.type]; return <div key={n.id}><Node data={n.data} /></div>; })}</div>,
     ReactFlowProvider: provider, useNodesInitialized: () => true, useNodesState: (initial) => [initial, vi.fn(), vi.fn()], useReactFlow: () => rf, useUpdateNodeInternals: () => rf.remeasure,
   };
 });
@@ -35,7 +35,7 @@ vi.mock("../diagram-kit/DiagramKit.jsx", () => ({
 }));
 vi.mock("../diagram-kit/diagramKit.js", async (importOriginal) => ({ ...await importOriginal(), DETOUR_SAG: 44, sidePoint: () => ({ x: 0, y: 0 }) }));
 vi.mock("./FlowView", () => ({ useContainerFit: () => ({ current: null }) }));
-vi.mock("./FlowControls", () => ({ useMediaQuery: (query) => query.includes("600px") ? media.phone : query.includes("max-width") ? media.compact : media.reduced }));
+vi.mock("./FlowControls", () => ({ useMediaQuery: (query) => query.includes("max-height") ? media.short : query.includes("600px") ? media.phone : query.includes("max-width") ? media.compact : media.reduced }));
 
 const b64 = (value) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const TOKEN = [b64({ alg: "HS256", typ: "JWT" }), b64({ iss: "https://mock.example", aud: "orders", sub: "casey" }), "made-up-signature"].join(".");
@@ -49,9 +49,8 @@ const prompts = [
   { id: "refused", text: "Try the refusal", category: "Stopping cases", outcome: "DENY" },
 ];
 const Json = ({ value, label }) => <pre aria-label={label}>{JSON.stringify(value)}</pre>;
-function MountedComposer({ onFill, onAsk }) {
+function MountedComposer({ onAsk }) {
   const [draft, setDraft] = useState("");
-  useEffect(() => { if (onFill) onFill.current = setDraft; }, [onFill]);
   return <AgentColumn agent={{ name: "Preset agent" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => { onAsk(draft); setDraft(""); } }} />;
 }
 function Agent({ turns, surface = "" }) {
@@ -389,7 +388,8 @@ describe("Console optional props, held runs and neutral actors", () => {
     expect(f.onAsk).not.toHaveBeenCalled();
     f.result.rerender(<ConsoleViews {...f} run={{ ...f.run, live: { ...f.run.live, done: true, held: false } }} />);
     fireEvent.click(preset);
-    expect(f.onAsk).toHaveBeenCalledOnce();
+    expect(f.onAsk).not.toHaveBeenCalled();
+    expect(preset).toHaveAttribute("title", "Watch the prompt fill before it sends");
   });
   test("the diagram retains its supplied actors in the resizable canvas before a run", () => {
     fixture({ graph: { nodes: [{ id: "agent", label: "Travel agent" }], edges: [] }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false } } });
@@ -443,6 +443,51 @@ describe("Console optional props, held runs and neutral actors", () => {
       expect(screen.queryByTestId("console-progress-status")).toBeNull();
       cleanup();
     }
+  });
+
+  test("Console actors and pending or revealed routes use the diagram lane palette", () => {
+    const graph = {
+      nodes: [{ id: "agent", label: "Recovery agent" }, { id: "api", label: "Orders API" }],
+      edges: [{ source: "agent", target: "api", id: "h1" }, { source: "api", target: "agent", id: "h2" }],
+    };
+    const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
+    const actor = css.match(/\.console-diagram \.tp-node\[data-console="true"\] \{([^}]+)\}/)?.[1] || "";
+    expect(actor).toContain("--console-actor-border: var(--lane");
+    expect(actor).toContain("--console-actor-fill: var(--console-card)");
+    expect(actor).toContain("--console-actor-text: var(--console-text)");
+    expect(actor).toContain("border: 3px solid var(--console-actor-border)");
+    expect(css).toMatch(/\.console-diagram \.tp-node\[data-console="true"\]\[data-lane="agent"\] \{ border-width: 4px; \}/);
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{ :root:not\(\[data-theme="light"\]\) \.console-diagram \.tp-node\[data-console="true"\]\[data-lane="agent"\] \{ border-width: 3px; \} \}/);
+    expect(css).toMatch(/:root\[data-theme="dark"\] \.console-diagram \.tp-node\[data-console="true"\]\[data-lane="agent"\] \{ border-width: 3px; \}/);
+    expect(css).not.toMatch(/\[data-lane="agent"\] \{ --console-actor-fill/);
+    expect(css).not.toMatch(/\.console-diagram \.tp-edge--future[^}]*--lane:\s*var\(--console-unused-edge\)/);
+    expect(css).toMatch(/\.console-diagram \.tp-edge--future path, \.console-diagram \.tp-edge--future \.react-flow__edge-path \{ stroke: var\(--lane\); stroke-dasharray: 4 4; \}/);
+
+    fixture({ graph, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false }, mode: "mock", runKey: "pending-lanes" } });
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("hdefault-0:var(--sq-stroke-agent, var(--lane-agent)):var(--sq-stroke-agent, var(--lane-agent))");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("hdefault-1:var(--sq-stroke-api, var(--lane-api)):var(--sq-stroke-api, var(--lane-api))");
+    expect(screen.getByTestId("console-edge-classes")).toHaveTextContent("hdefault-0:tp-edge tp-edge--console tp-edge--future");
+    expect(screen.getByTestId("console-edge-classes")).toHaveTextContent("hdefault-1:tp-edge tp-edge--console tp-edge--future");
+    expect(screen.queryByTestId("console-progress-status")).toBeNull();
+    cleanup();
+
+    const steps = [{ n: 1, from: "agent", to: "api", kind: "request", verdict: "ok", title: "Call" }, { n: 2, from: "api", to: "agent", kind: "response", verdict: "ok", title: "Response" }];
+    fixture({ run: { hops: steps, shown: steps, live: { shown: steps, done: true, playing: false }, mode: "mock", runKey: "shown-lanes" } });
+    expect(screen.getByTestId("console-edge-classes")).not.toHaveTextContent("tp-edge--future");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h1:var(--sq-stroke-agent, var(--lane-agent)):var(--sq-stroke-agent, var(--lane-agent))");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h2:var(--sq-stroke-api, var(--lane-api)):var(--sq-stroke-api, var(--lane-api))");
+    cleanup();
+
+    const held = [{ ...steps[0], verdict: "held" }, { ...steps[1], verdict: "deny" }];
+    fixture({ run: { hops: held, shown: [], live: { shown: [], done: false, playing: false }, mode: "mock", runKey: "pending-outcome-lanes" } });
+    expect(screen.getByTestId("console-edge-classes")).toHaveTextContent("h2:tp-edge tp-edge--console tp-edge--future");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h1:var(--sq-stroke-agent, var(--lane-agent)):var(--sq-stroke-agent, var(--lane-agent))");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h2:var(--sq-stroke-api, var(--lane-api)):var(--sq-stroke-api, var(--lane-api))");
+    cleanup();
+
+    fixture({ run: { hops: held, shown: held, live: { shown: held, done: true, playing: false }, mode: "mock", runKey: "outcome-lanes" } });
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h1:var(--lane-idp):var(--lane-idp)");
+    expect(screen.getByTestId("console-edge-styles")).toHaveTextContent("h2:var(--console-guard):var(--console-guard)");
   });
 
   test("an expanded failed Activity row outranks the generic expanded-row success color", () => {
@@ -517,24 +562,22 @@ describe("required Console teaching", () => {
     expect(screen.getByTestId("composer-input")).toHaveValue("");
   });
 
-  test("the complete teaching layer has neutral defaults; a preset fills the composer then sends once", async () => {
-    const fill = vi.fn();
-    const setDraft = { current: null };
-    fill.mockImplementation((text) => setDraft.current?.(text));
-    const f = fixture({ onFill: fill, agent: <MountedComposer onFill={setDraft} onAsk={vi.fn()} /> });
+  test("the complete teaching layer has neutral defaults; a preset fills the visible composer then submits once", async () => {
+    const ask = vi.fn();
+    fixture({ agent: <MountedComposer onAsk={ask} /> });
     expect(screen.getByRole("heading", { name: "Agent Console" })).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "How the agent works" })).getAllByRole("listitem")).toHaveLength(4);
     expect(screen.getByText("Understand the APIs")).toBeInTheDocument();
     expect(document.querySelector(".console-api-guide").open).toBe(false);
     fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(fill).toHaveBeenCalledTimes(1);
-    expect(fill).toHaveBeenCalledWith("Where is my order?");
-    expect(f.onAsk).toHaveBeenCalledTimes(1);
-    expect(f.onAsk).toHaveBeenCalledWith("Where is my order?");
-    expect(fill.mock.invocationCallOrder[0]).toBeLessThan(f.onAsk.mock.invocationCallOrder[0]);
+    expect(ask).not.toHaveBeenCalled();
     expect(screen.getByTestId("composer-input")).toHaveValue("Where is my order?");
+    expect(screen.getByTestId("composer-input")).toHaveFocus();
+    await waitFor(() => expect(ask).toHaveBeenCalledWith("Where is my order?"));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("composer-input")).toHaveValue("");
     fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "Type my own request" } });
-    expect(f.onAsk).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -657,8 +700,9 @@ describe("Console flow, details and adjustable working widths", () => {
   test("box outlines and arrows carry their actor colour, before the run too (dashed and faded mean not yet revealed)", () => {
     const css = readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8");
     const src = readFileSync(join(process.cwd(), "src/agent-run/TopologyView.jsx"), "utf8");
-    expect(css).toContain('--console-actor-border: var(--lane, #cbd4d9)');
-    expect(css).toMatch(/\.tp-edge--future \.react-flow__edge-path \{ stroke: var\(--lane\) !important; stroke-dasharray: 4 4; opacity: 0\.8; \}/);
+    expect(css).toContain('--console-actor-border: var(--lane, var(--console-border))');
+    expect(css).toContain('--console-actor-fill: var(--console-card)');
+    expect(css).toMatch(/\.console-diagram \.tp-edge--future path, \.console-diagram \.tp-edge--future \.react-flow__edge-path \{ stroke: var\(--lane\); stroke-dasharray: 4 4; \}/);
     expect(src).toContain('style: { "--lane": stroke }');
     expect(src).not.toContain('"--lane": revealed ? stroke');
   });
@@ -782,6 +826,21 @@ describe("Console flow, details and adjustable working widths", () => {
     expect(labels.at(-1)).toHaveAttribute("data-lane", "var(--console-guard)");
   });
 
+  test.each(["deny", "held"])("grouped routes and labels do not leak an unrevealed first %s verdict", (verdict) => {
+    media.compact = true;
+    const flow = [
+      { n: 1, kind: "request", from: "agent", to: "mcp", verdict, title: "Unrevealed first call" },
+      { n: 2, kind: "request", from: "agent", to: "mcp", verdict: "ok", title: "Reserve" },
+      { n: 3, kind: "request", from: "agent", to: "mcp", verdict: "ok", title: "Confirm" },
+    ];
+    fixture({ run: fixtureRun({ hops: flow, shown: flow.slice(1, 2) }) });
+    expect(screen.getByTestId("console-edge-classes").textContent).not.toMatch(/tp-edge--(deny|warn)/);
+    expect(screen.getByTestId("console-edge-styles").textContent).toBe("h1:var(--sq-stroke-agent, var(--lane-agent)):var(--sq-stroke-agent, var(--lane-agent))");
+    expect(screen.getByTestId("dk-label-h1")).toHaveAttribute("data-lane", "var(--sq-stroke-agent, var(--lane-agent))");
+    expect(screen.getByTestId("dk-label-h1")).toHaveTextContent("Reserve");
+    expect(screen.getByTestId("dk-label-h1")).not.toHaveTextContent("steps 1");
+  });
+
   test("a phone reflows Poppy's four actors into two aligned rows with bounded call corridors", () => {
     media.compact = true;
     media.phone = true;
@@ -831,6 +890,8 @@ describe("Console flow, details and adjustable working widths", () => {
   });
 
   test("the desktop diagram and Chat leave room for the composer while narrower views retain reading space", () => {
+    // jsdom has no layout: make this first fixture explicitly wide, like its production desktop counterpart.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1180 : 0; });
     fixture();
     expect(screen.getByRole("separator", { name: "Diagram height" })).toHaveAttribute("aria-valuenow", "240");
     expect(document.querySelector(".console-grid").style.getPropertyValue("--console-workspace-height")).toBe("420px");
@@ -1137,21 +1198,27 @@ describe("Console flow, details and adjustable working widths", () => {
   });
 
   test("small or collapsed evidence leaves Chat and saved evidence sizes independently usable", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function () { return this.classList.contains("console-grid") ? 1180 : 0; });
     localStorage.setItem("agentRun.console-height:/console-test/:Agent activity", "200");
     localStorage.setItem("agentRun.console-height:/console-test/:Active Tokens", "200");
     fixture();
     const grid = document.querySelector(".console-grid");
     expect(grid.style.getPropertyValue("--console-row-height")).toBe("200px");
-    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("200px");
+    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("340px");
     fireEvent.click(screen.getByRole("button", { name: "Collapse Agent activity" }));
     fireEvent.click(screen.getByRole("button", { name: "Collapse Active Tokens" }));
     expect(grid.style.getPropertyValue("--console-row-height")).toBe("44px");
-    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("200px");
+    expect(grid.style.getPropertyValue("--console-workspace-height")).toBe("340px");
     for (const name of ["Agent activity", "Active Tokens"]) {
       expect(screen.getByRole("region", { name })).toHaveAttribute("data-collapsed", "true");
     }
     expect(screen.getByTestId("one-agent")).toBeInTheDocument();
     expect(screen.getByLabelText("Persistent draft")).toBeInTheDocument();
+    cleanup();
+    media.compact = true;
+    fixture();
+    expect(document.querySelector(".console-grid").style.getPropertyValue("--console-workspace-height")).toBe("200px");
+    media.compact = false;
     cleanup();
     localStorage.setItem("agentRun.console-height:/console-test/:Agent activity", "700");
     fixture();
@@ -1429,6 +1496,55 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(root.dataset.fit).toBeUndefined();
   });
 
+  test("Reset positions supersedes a pending supplied-graph fit and only the current fit marks success", async () => {
+    const writes = [];
+    let viewport = { x: 0, y: 0, zoom: 1 };
+    rf.getViewport = () => viewport;
+    rf.setViewport.mockImplementation((next) => new Promise((resolve) => {
+      writes.push(() => { viewport = next; resolve(true); });
+    }));
+    fixture({ graph: { nodes: [{ id: "agent", label: "Travel agent" }], edges: [] }, run: { hops: [], shown: [], live: { shown: [], done: true, playing: false } } });
+    const root = screen.getByTestId("topology-canvas");
+    Object.defineProperties(root, { clientWidth: { value: 400 }, clientHeight: { value: 240 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const node = document.createElement("div");
+    node.className = "react-flow__node";
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 190, height: 56 });
+    root.append(node);
+    await waitFor(() => expect(writes).toHaveLength(1));
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 260, height: 56 });
+    fireEvent.click(screen.getByRole("button", { name: "Reset positions" }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    // Finish the initial fit after Reset has invalidated it, but before Reset's own
+    // viewport write resolves. Only the newer transaction may restore data-fit=true.
+    await act(async () => { writes[0](); });
+    expect(viewport.x).toBe(105);
+    expect(root.dataset.fit).toBe("false");
+    await act(async () => { writes[1](); });
+    expect(viewport.x).toBe(70);
+    await waitFor(() => expect(root.dataset.fit).toBe("true"));
+  });
+
+  test("a superseded supplied-graph fit cannot report success after its viewport write", async () => {
+    const root = document.createElement("div");
+    Object.defineProperties(root, { clientWidth: { value: 400 }, clientHeight: { value: 240 } });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0 });
+    const node = document.createElement("div");
+    node.className = "react-flow__node";
+    node.getBoundingClientRect = () => ({ left: 0, top: 0, width: 190, height: 56 });
+    root.append(node);
+    let finish;
+    const viewportWrite = new Promise((resolve) => { finish = resolve; });
+    const flow = { getViewport: () => ({ x: 0, y: 0, zoom: 1 }), setViewport: vi.fn(() => viewportWrite) };
+    let current = true;
+    const staleFit = compactSuppliedGraph(flow, root, { isCurrent: () => current });
+    current = false;
+    finish(true);
+    expect(await staleFit).toBe(false);
+    expect(root.dataset.fit).not.toBe("true");
+    root.remove();
+  });
+
   test("a phone's minimum zoom keeps painted actor boxes and labels inside its own canvas", async () => {
     const root = document.createElement("div");
     Object.defineProperties(root, { clientWidth: { value: 400 }, clientHeight: { value: 360 } });
@@ -1588,7 +1704,9 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     fireEvent.change(within(panel).getByLabelText("Category"), { target: { value: "Stopping cases" } });
     expect(within(panel).getByRole("button", { name: prompts[2].text })).toBeTruthy();
     fireEvent.click(within(groups[0]).getByRole("button", { name: "Try a custom request" }));
-    expect(f.onFill).toHaveBeenCalledWith("Try a custom request");
+    expect(f.onFill).not.toHaveBeenCalled();
+    expect(f.onAsk).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`console-prompt-custom`)).toHaveAttribute("aria-disabled", "true");
   });
 
   test("used presets retain a subtle stateful highlight, including while busy, and remain rerunnable", () => {
@@ -1603,7 +1721,8 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(order).toHaveClass("console-prompt--used");
     f.result.rerender(<ConsoleViews {...f} />);
     fireEvent.click(order);
-    expect(f.onFill).toHaveBeenCalledWith("Where is my order?");
+    expect(f.onFill).not.toHaveBeenCalled();
+    expect(f.onAsk).not.toHaveBeenCalled();
     expect(readFileSync(join(process.cwd(), "src/agent-run/console.css"), "utf8")).toContain('.console-prompt[aria-pressed="true"]');
   });
 
@@ -1665,8 +1784,9 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(within(panel).queryByText("Other prompts")).toBeNull();
     expect(within(panel).queryByRole("option", { name: "Other prompts" })).toBeNull();
     fireEvent.click(within(panel).getByRole("button", { name: "Use the lab's own prompt" }));
-    expect(f.onFill).toHaveBeenCalledWith("Use the lab's own prompt");
-    expect(f.onAsk).toHaveBeenCalledWith("Use the lab's own prompt");
+    expect(f.onFill).not.toHaveBeenCalled();
+    expect(f.onAsk).not.toHaveBeenCalled();
+    expect(within(panel).getByTestId("console-prompt-one")).toHaveAttribute("aria-disabled", "true");
   });
 
   test("uncategorized prompts never merge with a supplied Other prompts category", () => {
@@ -1678,7 +1798,7 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(within(panel).getAllByRole("button")).toHaveLength(2);
   });
 
-  test("only lab-supplied prompt categories appear, and choosing one fills the controlled draft then sends", () => {
+  test("only lab-supplied prompt categories appear, and choosing one starts its visible composer preset", () => {
     const f = fixture();
     const panel = screen.getByRole("region", { name: "Preset prompts" });
     expect(within(panel).getByLabelText("Category")).toHaveValue("Your order");
@@ -1687,11 +1807,12 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(within(panel).getAllByRole("button")).toHaveLength(1);
     expect(screen.queryByText("Try next")).toBeNull();
     fireEvent.click(within(panel).getByRole("button", { name: prompts[2].text }));
-    expect(f.onFill).toHaveBeenCalledWith(prompts[2].text);
+    expect(f.onFill).not.toHaveBeenCalled();
+    expect(f.onAsk).not.toHaveBeenCalled();
     // Busy locks the whole preset action; only free-typed text waits for composer Send.
     f.result.rerender(<ConsoleViews {...f} busy />);
     fireEvent.click(within(panel).getByRole("button", { name: prompts[2].text }));
-    expect(f.onFill).toHaveBeenCalledTimes(1);
+    expect(f.onFill).not.toHaveBeenCalled();
   });
 
   test("collapsed trace and token rows keep their pop-out buttons outside the hidden disclosure", () => {
@@ -1798,21 +1919,25 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     expect(within(dialog).queryByRole("cell", { name: /^casey$/ })).toBeNull();
   });
 
-  test.each(["mock", "real"])("a %s preset publishes the controlled fill before the existing composer callback without a Send double", (mode) => {
+  test.each(["mock", "real"])("a %s preset visibly fills then uses the existing composer Send without a duplicate", async (mode) => {
     const dispatch = vi.fn();
     function Host() {
       const [draft, setDraft] = useState("");
       const ask = (text) => { dispatch(text); setDraft(""); };
-      return <ConsoleViews labId={`/peer-${mode}/`} prompts={prompts} run={fixtureRun({ mode })} onFill={setDraft} onAsk={ask}
+      return <ConsoleViews labId={`/peer-${mode}/`} prompts={prompts} run={fixtureRun({ mode })}
         agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => ask(draft) }} />} />;
     }
     render(<Host />);
     fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveValue(prompts[0].text);
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith(prompts[0].text));
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith(prompts[0].text);
     expect(screen.getByRole("textbox")).toHaveValue("");
     fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(dispatch).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+    expect(dispatch).toHaveBeenLastCalledWith(prompts[0].text);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "peer input" } });
     fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
     expect(dispatch).toHaveBeenLastCalledWith("peer input");
@@ -1820,40 +1945,112 @@ describe("29.4-29.7: run-backed diagram, prompts, trace, tokens and Step", () =>
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     fireEvent.click(screen.getByRole("button", { name: "Console view" }));
     fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(dispatch).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole("textbox")).toHaveValue(prompts[0].text);
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(4));
     expect(dispatch).toHaveBeenLastCalledWith(prompts[0].text);
     fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
     expect(dispatch).toHaveBeenCalledTimes(4); // not a blank or stale-DOM second send
   });
 
-  test("a preset overrides a peer composer draft before its direct text engine dispatches", () => {
+  test("a Console preset auto-sends after a fill-only picker selection", async () => {
+    const dispatch = vi.fn();
+    function Host() {
+      const [draft, setDraft] = useState("");
+      return <ConsoleViews labId="/fill-only-then-console/" prompts={prompts} run={fixtureRun()}
+        agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => { dispatch(draft); setDraft(""); } }}
+          picker={{ label: "Draft prompts", fillInput: true, fillOnly: true, groups: [{ label: "Draft prompts", items: [{ id: "draft", text: "Keep this editable" }] }] }} />} />;
+    }
+    render(<Host />);
+    fireEvent.change(screen.getByLabelText("Draft prompts"), { target: { value: "draft" } });
+    expect(screen.getByRole("textbox")).toHaveValue("Keep this editable");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(screen.getByRole("textbox")).toHaveValue(prompts[0].text);
+    await waitFor(() => expect(dispatch).toHaveBeenCalledExactlyOnceWith(prompts[0].text));
+  });
+
+  test("a preset replaces an earlier composer draft, but editing the fill cancels automatic Send", async () => {
     const dispatch = vi.fn();
     function Host() {
       const [draft, setDraft] = useState("earlier typed text");
-      const ask = (text) => { dispatch(text); setDraft(""); };
-      return <ConsoleViews labId="/first-preset/" prompts={prompts} run={fixtureRun()} onFill={setDraft} onAsk={ask}
-        agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => ask(draft) }} />} />;
+      return <ConsoleViews labId="/first-preset/" prompts={prompts} run={fixtureRun()}
+        agent={<AgentColumn agent={{ name: "Peer" }} composer={{ kind: "chat", value: draft, onChange: setDraft, onSubmit: () => { dispatch(draft); setDraft(""); } }} />} />;
     }
     render(<Host />);
     fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith(prompts[0].text);
-  });
-
-  test.each(["mock", "real"])("a %s preset sends once per available press across view switching and remount", (mode) => {
-    const f = fixture({ run: fixtureRun({ mode }), details: <main><AgentSlot /></main> });
-    fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(f.onAsk).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("textbox")).toHaveValue(prompts[0].text);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "An edited preset" } });
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    expect(screen.getByRole("textbox")).toHaveValue("An edited preset");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith("An edited preset");
+  });
+
+  test("a shared-agent preset's pending lock lasts only for the visible fill window", async () => {
+    const asked = vi.fn();
+    const f = fixture({ agent: <MountedComposer onAsk={asked} /> });
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(screen.getByTestId("console-prompt-order")).toHaveAttribute("aria-disabled", "true");
+    expect(f.onFill).not.toHaveBeenCalled();
+    expect(f.onAsk).not.toHaveBeenCalled();
+    await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByTestId("console-prompt-order")).not.toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(screen.getByTestId("composer-input")).toHaveValue(prompts[0].text);
+  });
+
+  test("a pending shared-agent preset cannot fire again during a view switch or unmount", async () => {
+    const asked = vi.fn();
+    const f = fixture({ agent: <MountedComposer onAsk={asked} /> });
+    act(() => { screen.getByTestId("console-prompt-order").click(); screen.getByTestId("console-prompt-order").click(); });
+    expect(screen.getByTestId("composer-input")).toHaveValue(prompts[0].text);
+    expect(screen.getByTestId("console-prompt-order")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     f.result.rerender(<ConsoleViews {...f} busy />);
-    fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(f.onAsk).toHaveBeenCalledTimes(1);
-    f.result.rerender(<ConsoleViews {...f} />);
-    fireEvent.click(screen.getByTestId("console-prompt-order"));
-    expect(f.onAsk).toHaveBeenCalledTimes(2);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(asked).not.toHaveBeenCalled();
     f.result.unmount();
-    fixture({ run: fixtureRun({ mode }) });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["busy becomes idle", true],
+    ["Details becomes Console", false],
+  ])("an interrupted preset never refills or sends when %s", async (_case, becomesBusy) => {
+    const asked = vi.fn();
+    const f = fixture({ agent: <MountedComposer onAsk={asked} /> });
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(screen.getByTestId("composer-input")).toHaveValue(prompts[0].text);
+    if (becomesBusy) f.result.rerender(<ConsoleViews {...f} busy />);
+    else fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(asked).not.toHaveBeenCalled();
+    if (!becomesBusy) expect(screen.queryByTestId("console-prompt-order")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(asked).not.toHaveBeenCalled();
+    if (becomesBusy) f.result.rerender(<ConsoleViews {...f} />);
+    else fireEvent.click(screen.getByRole("button", { name: "Console view" }));
+    expect(asked).not.toHaveBeenCalled();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(asked).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    await waitFor(() => expect(asked).toHaveBeenCalledExactlyOnceWith(prompts[0].text));
+  });
+
+  test("Reset cancels a pending preset without a later submission", async () => {
+    const asked = vi.fn();
+    const reset = vi.fn();
+    fixture({ agent: <MountedComposer onAsk={asked} />, shellBar: { onReset: reset } });
+    fireEvent.click(screen.getByTestId("console-prompt-order"));
+    expect(screen.getByTestId("composer-input")).toHaveValue(prompts[0].text);
+    fireEvent.click(screen.getByTestId("reset"));
+    expect(reset).toHaveBeenCalledOnce();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
+    expect(asked).not.toHaveBeenCalled();
     expect(screen.getByTestId("console-prompt-order")).not.toHaveAttribute("aria-disabled", "true");
   });
 
@@ -2127,11 +2324,33 @@ const canonicalCopy = existsSync(join(canonicalRoot, "ConsoleViews.jsx"))
   expect(mock).not.toContain("verdict: \"held\"");
   const readme = readFileSync(source("README.md"), "utf8");
   expect(readme).toContain('import ConsoleViews, { nextConsoleStep } from "./agent-run/ConsoleViews.jsx"');
-  expect(readme).toContain("then calls `onAsk(text)` at once");
-  expect(readme).not.toContain("fill only, then Send");
+  expect(readme).toContain("waits the standard 600 ms fill interval and calls `requestSubmit()` once");
+  expect(readme).not.toContain("onFill={setDraft} onAsk={ask}");
+  expect(readme).not.toContain("then calls `onAsk(text)` at once");
   expect(readme).toContain("2026-12-08-console-then-details.md");
+  expect(readFileSync(source("ConsoleViews.jsx"), "utf8")).not.toContain("flushSync");
 });
 
 function fixtureRun(overrides = {}) {
   return { hops, shown: hops, live: { shown: hops, done: true, playing: false, stepForward: vi.fn() }, selected: null, onSelect: vi.fn(), onClose: vi.fn(), JsonView: Json, mode: "mock", runKey: "run-one", ...overrides };
 }
+
+describe("a short laptop window keeps the prompt box and Send on the first screen (owner 2026-12-09)", () => {
+  const canvasHeight = () => Number.parseInt(screen.getByTestId("console-diagram-canvas").style.height, 10);
+  const workspaceHeight = () => document.querySelector(".console-grid").style.getPropertyValue("--console-workspace-height");
+  const evidenceHeight = () => document.querySelector(".console-grid").style.getPropertyValue("--console-row-height");
+  const open = () => render(<ConsoleViews labId="short-screen" graph={{ nodes: [{ id: "a", label: "A" }, { id: "b", label: "B" }], edges: [{ source: "a", target: "b" }] }} run={{ hops: [], shown: [], live: { shown: [], done: true } }} agent={<section aria-label="agent">chat</section>} />);
+  afterEach(() => { media.short = false; });
+  test("on a wide, short window the working row compacts without changing the agreed diagram", () => {
+    media.short = true; open();
+    expect(canvasHeight()).toBe(240);
+    expect(workspaceHeight()).toBe("300px");
+    expect(evidenceHeight()).toBe("300px");
+  });
+  test("a tall window keeps the agreed compact diagram and evidence default", () => {
+    open();
+    expect(canvasHeight()).toBe(240);
+    expect(workspaceHeight()).toBe("420px"); // the retained 420px panel exceeds the 340px Chat floor
+    expect(evidenceHeight()).toBe("420px");
+  });
+});

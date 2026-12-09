@@ -139,7 +139,10 @@ export default function App() {
   }, [hopTick, info?.mode])
 
   function refreshCaptured() {
-    api.captured().then(({ body }) => setTokens(body.tokens ?? [])).catch(() => {})
+    const generation = evidenceGenerationRef.current
+    api.captured().then(({ body }) => {
+      if (generation === evidenceGenerationRef.current) setTokens(body.tokens ?? [])
+    }).catch(() => {})
   }
 
   function togglePresenter() {
@@ -210,6 +213,7 @@ export default function App() {
     setState({})
     setTokens([])
     setCurrent('sign-in')
+    setPiFlow(null)
     setError(null)
   }
 
@@ -373,12 +377,15 @@ export default function App() {
               flowStatus={piFlow.status}
               demoUser={demoUser}
               onSubmit={async ({ username, password }) => {
+                const generation = evidenceGenerationRef.current
                 const res = await fetch('/api/flow/sign-in-submit', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ username, password }),
                 })
                 const body = await res.json()
+                // Reset/Start over invalidates this Classic request, even before its JSON settles.
+                if (generation !== evidenceGenerationRef.current) return
                 setHopTick((n) => n + 1) // a failed sign-in records a refused person row: re-read the record either way
                 if (body.ok && body.response?.access_token) {
                   setPiFlow(null)

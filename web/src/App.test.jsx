@@ -453,6 +453,45 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done'))
   })
 
+  it('invalidates a late Classic credential response after the shared Reset', async () => {
+    let resolveSignIn
+    api.run.mockResolvedValue({ status: 200, body: { piFlow: { status: 'USERNAME_PASSWORD_REQUIRED' } } })
+    globalThis.fetch = vi.fn((url) => url === '/api/flow/sign-in-submit'
+      ? new Promise((resolve) => { resolveSignIn = () => resolve({ json: async () => ({ ok: true, response: { access_token: 'educational-token' } }) }) })
+      : Promise.reject(new Error('offline')))
+    render(<App />)
+    activeClick('nav-steps')
+    fireEvent.click(await screen.findByTestId('send-sign-in'))
+    fireEvent.click(await within(await screen.findByTestId('sign-in-form')).findByRole('button', { name: 'Sign in' }))
+    await waitFor(() => expect(resolveSignIn).toBeTypeOf('function'))
+    activeClick('reset')
+    await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.queryByTestId('sign-in-form')).not.toBeInTheDocument())
+    await act(async () => { resolveSignIn(); await Promise.resolve() })
+    expect(screen.getByRole('button', { name: '1 · Sign in' })).not.toHaveClass('done')
+    expect(screen.queryByTestId('sign-in-form')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('walkthrough-error')).not.toBeInTheDocument()
+    expect(screen.getByTestId('captured-tokens')).toHaveTextContent('Send the first hop to capture a token')
+  })
+
+  it('invalidates a late captured-token read after the shared Reset', async () => {
+    let resolveCaptured
+    const oldTokens = [{ hop: 1, label: 'Sign in', raw: 'educational-raw-token', decoded: { sub: 'jordan' }, changed: [] }]
+    api.captured.mockResolvedValueOnce({ status: 200, body: { tokens: oldTokens } })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCaptured = () => resolve({ status: 200, body: { tokens: oldTokens } }) }))
+    api.run.mockResolvedValue({ status: 200, body: { ok: true, status: 200, response: { access_token: 'educational-token' } } })
+    render(<App />)
+    activeClick('nav-steps')
+    expect(await screen.findByText('educational-raw-token')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('send-sign-in'))
+    await waitFor(() => expect(resolveCaptured).toBeTypeOf('function'))
+    activeClick('reset')
+    await waitFor(() => expect(screen.queryByText('educational-raw-token')).not.toBeInTheDocument())
+    await act(async () => { resolveCaptured(); await Promise.resolve() })
+    expect(screen.queryByText('educational-raw-token')).not.toBeInTheDocument()
+    expect(screen.getByTestId('captured-tokens')).toHaveTextContent('Send the first hop to capture a token')
+  })
+
   it('keeps the expanded captured-token panel inside the walkthrough grid', async () => {
     api.steps.mockResolvedValue({ status: 200, body: { steps: [{ id: 'delegation-chain', n: 7, title: 'Delegation chain', actors: [], blurb: 'Compare the chain', refusals: [], request: {} }] } })
     api.captured.mockResolvedValue({ status: 200, body: { tokens: [{ hop: 2, label: 'External agent', raw: 'educational-raw-token', decoded: { sub: 'jordan', act: { sub: 'external-agent' } }, changed: [] }] } })

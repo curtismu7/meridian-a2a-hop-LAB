@@ -4,11 +4,11 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = 'af3a46b422f670b3fee9cd0c421d2c50b6b89826'
+const COMMIT = '08d513a0633969012b8509629502db2c84d06d7f'
 const WORK = path.resolve(process.cwd(), '..')
 // Required both locally and in CI: never assume a particular sibling directory.
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
-const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit af3a46b422f670b3fee9cd0c421d2c50b6b89826 (CI checks out the pinned commit).'
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit 08d513a0633969012b8509629502db2c84d06d7f (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
@@ -28,7 +28,7 @@ describe('Console shared-kit vendor pin', () => {
   })
 
   it('keeps the Console sources and test identical to the pinned canonical commit', { timeout: 30000 }, () => {
-    for (const name of ['AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'useConsoleWidths.js']) {
+    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'useConsoleWidths.js']) {
       const vendored = readFileSync(path.join(WORK, 'web/src/agent-run', name))
       expect(vendored.equals(canonical(name)), `${name} differs from ${COMMIT}`).toBe(true)
     }
@@ -39,8 +39,8 @@ describe('Console shared-kit vendor pin', () => {
   it('keeps the canonical prompt contract in its vendored documentation', () => {
     const readme = readFileSync(path.join(WORK, 'web/src/agent-run/README.md'), 'utf8')
     expect(readme).toContain('import ConsoleViews, { nextConsoleStep } from "./agent-run/ConsoleViews.jsx"')
-    expect(readme).toContain('then calls `onAsk(text)` at once')
-    expect(readme).not.toContain('fill only, then Send')
+    expect(readme).toContain('waits the standard 600 ms fill interval and calls `requestSubmit()` once')
+    expect(readme).toContain('There is no `onFill` / `onAsk` preset API and no direct engine bypass')
     expect(readme).toContain('2026-12-08-console-then-details.md')
   })
 })

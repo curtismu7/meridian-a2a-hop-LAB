@@ -1,7 +1,7 @@
-import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ShellBar from "../top-menu/ShellBar.jsx";
-import { AgentSlotProvider, AgentSlot } from "./AgentSlot";
+import { AgentPresetContext, AgentSlotProvider, AgentSlot } from "./AgentSlot";
 import { ConsumerViewContext } from "./consumerView";
 import StepDetailPanel from "../evidence/StepDetailPanel.jsx";
 import AgentRunLayout from "./AgentRunLayout";
@@ -9,7 +9,7 @@ import FullScreen from "./FullScreen";
 import ViewSwitch from "./ViewSwitch";
 import { runProgress } from "./ConsoleFlow";
 import TopologyView from "./TopologyView";
-import useConsoleWidths, { useDiagramHeight, useEvidenceHeight } from "./useConsoleWidths";
+import useConsoleWidths, { useDiagramHeight, useEvidenceHeight, useShortScreen } from "./useConsoleWidths";
 import { useMediaQuery } from "./FlowControls";
 import TokensView, { RawToken } from "./TokensView";
 import { tokensOf } from "./tokenChain";
@@ -117,7 +117,7 @@ function ConsoleIntro({ intro }) {
   </header>;
 }
 
-function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run, graph, intro, poppyFlow = false, usedPrompts = [] }) {
+function Console({ prompts = [], busy = false, presetPending = false, onPreset, agent, labId, run, graph, intro, poppyFlow = false, usedPrompts = [] }) {
   const hops = run?.hops || [];
   // An explicit error outranks residual hops from the previous request; explicit false means evidence is deferred.
   // Hide prepared diagram/evidence until that request succeeds; legacy consumers supply neither field.
@@ -125,10 +125,10 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
   const evidencePending = !evidenceFailed && run?.evidenceReady === false;
   const evidenceUnavailable = evidenceFailed || evidencePending;
   const firePreset = (text) => {
-    if (busy || held) return;
-    // onAsk is the lab's existing deduped compose callback: it commits this draft and dispatches once.
-    if (onFill) flushSync(() => onFill(text));
-    onAsk?.(text);
+    if (promptBlocked) return false;
+    // The mounted agent publishes the exact fill and consumes this request once through Send.
+    onPreset?.(text);
+    return true;
   };
   const [traceCollapsed, setTraceCollapsed] = useState(false);
   const [tokensCollapsed, setTokensCollapsed] = useState(false);
@@ -137,8 +137,10 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
   const rowHeight = Math.max(traceCollapsed ? 44 : traceHeight.height, tokensCollapsed ? 44 : tokensHeight.height);
   // Prompt and Send stay above the first-viewport fold; longer transcripts scroll locally.
   // Saved/larger evidence still takes its requested height.
-  const workspaceHeight = Math.max(rowHeight, agent ? 200 : 44);
   const sizing = useConsoleWidths(labId, { traceCollapsed, tokensCollapsed });
+  // The upstream Chat floor is bounded by the retained evidence panels.
+  const short = useShortScreen();
+  const workspaceHeight = Math.max(rowHeight, agent ? (sizing.wide ? (short ? 300 : 340) : 200) : 44);
   const diagram = useDiagramHeight(labId);
   // Every advertised height is the actual canvas height; fitting owns readability at the 160px minimum.
   const [traceExpanded, setTraceExpanded] = useState(null);
@@ -174,7 +176,7 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
   // Step is an optional lab wiring on the real composer (composer.step), beside Send.
   // The kit does not own a second reveal controller or render a second chat implementation.
   const categories = [...new Set(prompts.map((p) => p.category).filter(Boolean))];
-  const promptBlocked = Boolean(busy || held);
+  const promptBlocked = Boolean(busy || held || presetPending);
   const [selectedCategory, setSelectedCategory] = useState(categories[0] || "");
   const category = categories.includes(selectedCategory) ? selectedCategory : categories[0] || "";
   // No invented category: unlabelled prompts stay in their own neutral, always-visible group.
@@ -217,7 +219,7 @@ function Console({ prompts = [], busy = false, onFill, onAsk, agent, labId, run,
                 {heading && <h3 className="sr-only">{heading}</h3>}
                 {items.map((p) => {
                   const tried = used.has(norm(p.text));
-                  return <button type="button" className={`console-prompt${tried ? " console-prompt--used" : ""}`} key={p.id} aria-pressed={tried} aria-label={`${p.text}${tried ? " (used)" : ""}`} aria-disabled={promptBlocked ? "true" : undefined} title={busy && !held ? "Wait for this run to finish" : held ? "Answer the pending approval before starting another run" : tried ? "Already used — run again" : undefined} onClick={() => firePreset(p.text)} data-testid={`console-prompt-${p.id}`}>{p.text}</button>;
+                  return <button type="button" className={`console-prompt${tried ? " console-prompt--used" : ""}`} key={p.id} aria-pressed={tried} aria-label={`${p.text}${tried ? " (used)" : ""}`} aria-disabled={promptBlocked ? "true" : undefined} title={presetPending ? "Watch the prompt fill before it sends" : busy && !held ? "Wait for this run to finish" : held ? "Answer the pending approval before starting another run" : tried ? "Already used — run again" : undefined} onClick={() => { firePreset(p.text); }} data-testid={`console-prompt-${p.id}`}>{p.text}</button>;
                 })}
               </div>
             )) : <p className="console-empty" data-testid="console-no-prompts">This lab supplies no preset prompts. Type a message in Chat instead.</p>}
@@ -273,8 +275,24 @@ export default function ConsoleViews(props) {
   return <ConsoleFrame {...props} />;
 }
 
-function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, onFill, onAsk, shellBar = {}, agent, layoutProps = {}, details, overlays, run, graph, intro, poppyFlow = false, externalHeader = false, onViewChange = null }) {
+function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, shellBar = {}, agent, layoutProps = {}, details, overlays, run, graph, intro, poppyFlow = false, externalHeader = false, onViewChange = null }) {
   const [view, go] = useConsoleView(labId);
+  const [preset, setPreset] = useState(null);
+  const presetId = useRef(0);
+  const requestPreset = (text) => setPreset({ id: ++presetId.current, text });
+  const finishPreset = (id) => setPreset((current) => current?.id === id ? null : current);
+  const presetRequest = useMemo(() => preset && {
+    ...preset,
+    done: () => finishPreset(preset.id),
+    cancel: () => finishPreset(preset.id),
+  }, [preset]);
+  useEffect(() => {
+    if (!preset) return;
+    const cancel = () => finishPreset(preset.id);
+    if (busy) cancel();
+    window.addEventListener("lab:top-menu-reset", cancel);
+    return () => window.removeEventListener("lab:top-menu-reset", cancel);
+  }, [busy, preset]);
   const [host] = useState(() => {
     if (typeof document === "undefined") return null;
     const el = document.createElement("div");
@@ -304,14 +322,16 @@ function ConsoleFrame({ labId, prompts = [], usedPrompts, busy, onFill, onAsk, s
   useLayoutEffect(() => { if (externalHeader) onViewChange?.(view, extra); }, [externalHeader, onViewChange, view, extra]);
   const layout = <AgentRunLayout {...layoutProps} labId={layoutProps.labId ?? labId} view={view} evidence={view === "details" ? layoutProps.evidence : null} agent={placedAgent} />;
   return <ConsumerViewContext.Provider value={{ view, consumer: false, skin: "details" }}>
+    <AgentPresetContext.Provider value={presetRequest}>
     <AgentSlotProvider value={attach}>
       {!externalHeader && <ShellBar {...brandedShell} extra={extra} />}
       <div className="ca-view" data-ca-view={view}>
-        {view === "console" ? <Console prompts={prompts} usedPrompts={usedPrompts} busy={busy} onFill={onFill} onAsk={onAsk} labId={labId} agent={slot} run={run} graph={graph} intro={intro} poppyFlow={poppyFlow} />
+        {view === "console" ? <Console prompts={prompts} usedPrompts={usedPrompts} busy={busy} presetPending={Boolean(preset)} onPreset={requestPreset} labId={labId} agent={slot} run={run} graph={graph} intro={intro} poppyFlow={poppyFlow} />
           : (typeof details === "function" ? details(slot) : details)}
       </div>
       {host && createPortal(layout, host)}
       {overlays}
     </AgentSlotProvider>
+    </AgentPresetContext.Provider>
   </ConsumerViewContext.Provider>;
 }
