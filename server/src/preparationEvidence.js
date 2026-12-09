@@ -13,6 +13,10 @@ const KINDS = { 'sign-in': 'sign-in', 'external-agent': 'live-actor-token', 'thi
 const ACTORS = { 'sign-in': ['Jordan Ellis', 'Northbridge identity issuer'], 'external-agent': ['Northbridge Agents', 'Northbridge identity issuer'], 'third-party-exchange': ['Northbridge Agents', 'Northbridge identity issuer'], 'concierge-decides': ['Northbridge Agents', 'PingAir concierge'], 'exchange-payouts': ['PingAir concierge', 'Northbridge identity issuer'], 'mcp-payouts': ['PingAir payouts specialist', 'Privilege door'] }
 const ACTOR_NAMES = Object.fromEntries(Object.values(ACTORS).flat().map((name) => [name, { label: name, article: '' }]))
 const SOURCE_LABELS = { gateway: 'Privilege door', 'lab-pre-check': 'This lab, before gateway contact', 'lab-guard': 'This lab guard, before any door call', 'door-unreachable': 'No responder: the door was unreachable', 'local-backends': 'This lab local backend; no gateway call' }
+// The raw compact JWT is withheld. Preserve that fact rather than presenting a
+// null header or inventing an algorithm that the redacted evidence did not show.
+const redactedHeader = { alg: 'withheld', typ: 'redacted-token-evidence', status: 'Header withheld with the redacted token; no signing algorithm is reported.' }
+const decodedToken = (token) => ({ raw: null, redacted: true, header: { ...redactedHeader }, payload: safeClaims(token.claims) })
 const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
 const int = (value) => Number.isInteger(value) && value >= 100 && value <= 599 ? value : null
 
@@ -65,9 +69,8 @@ function safeResponse(entry, recorded = false) {
     // Decoded claims make one redacted token entry in the shared viewer. Keep
     // the masked marker in the sibling token field for the step's raw JSON.
     body[`${role}_token`] = '<redacted>'
-    // The shared token viewer reads a decoded `claims` object while keeping its
-    // raw sibling masked; the server owns every key and value in this projection.
-    // The shared walker lists decoded claims only alongside their issuer.
+    // Details retains its legacy claims wrapper. The parallel decoded view has
+    // the kit's {header,payload} shape; it deduplicates to the same token card.
     body[role] = { claims: safeClaims(token.claims) }
   }
   return response
@@ -82,7 +85,13 @@ function safeRequestBody(entry) {
   for (const token of (Array.isArray(entry?.tokens) ? entry.tokens : []).slice(0, 20)) {
     if (token?.raw !== null || token?.redacted !== true) continue
     const key = { person: 'subject_token', 'external-agent-domain': 'actor_token', 'payouts-specialist': 'subject_token' }[token.role]
-    if (key && typeof body[key] === 'string') body[key] = { raw: null, redacted: true, header: { typ: 'redacted-token-evidence' }, payload: safeClaims(token.claims) }
+    if (key && typeof body[key] === 'string') body[key] = decodedToken(token)
+  }
+  // A sign-in has a token response but no token-exchange field. Its redacted
+  // evidence still belongs in the actual journal request, not an invented hop.
+  if (typeof body.subject_token !== 'string' && typeof body.actor_token !== 'string') {
+    const token = (Array.isArray(entry?.tokens) ? entry.tokens : []).find((item) => item?.redacted === true && item.raw === null && item.claims?.iss)
+    if (token) body.subject_token = decodedToken(token)
   }
   return body
 }
@@ -106,6 +115,9 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
   const hops = trace.map((entry, index) => {
     const { title, ...actors } = locale(data, entry.hopId)
     const detail = entry.detail || {}
+    // A wrong-door experiment is a different reported specialist endpoint, not
+    // evidence that a payouts specialist accepted a payments-tool request.
+    if (entry.hopId === 'mcp-payouts' && detail.request?.door === 'meridian-payments') actors[0] = 'PingAir payments specialist'
     const verdict = entry.status === 'completed' ? 'ok' : entry.status === 'refused' ? 'deny' : 'error'
     const routerNoMatch = entry.hopId === 'concierge-decides' && detail.decision?.matched === false
     const stages = (Array.isArray(detail.gatewayTrace) ? detail.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map(stageOf))
@@ -133,9 +145,15 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
   return hops.map((hop, index) => {
     const entry = trace[index]
     const person = personClaims.get(entry.id)
-    if (person && hop.request?.body) hop.request.body.subject_token = { raw: null, redacted: true, header: { typ: 'redacted-token-evidence' }, payload: safeClaims(person.claims) }
+    if (person && hop.request?.body) hop.request.body.subject_token = decodedToken(person)
     const enriched = enrichHop(hop, catalog, {}, { names: ACTOR_NAMES })
-    // hopDetail owns the first redaction pass and always masks composite token
+    // Enrichment supplies the generic catalog explanation. Preserve this
+    // journal attempt's specific title in all three lab display fields.
+    enriched.title = hop.title
+    enriched.label = hop.label
+    enriched.narrative = hop.narrative
+    // Redacted token evidence is projected into an allow-listed request token
+    // below; the response's legacy claims wrapper stays for Step Detail.    // hopDetail owns the first redaction pass and always masks composite token
     // fields. Restore only this adapter's fixed raw:null decoded projection;
     // no upstream object or credential is reintroduced after that pass.
     if (enriched.request?.body && hop.request?.body) enriched.request.body = {

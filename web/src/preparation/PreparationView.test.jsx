@@ -4,6 +4,8 @@ import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import PreparationView, { createPreparationStore } from './PreparationView.jsx'
 import { cast } from '../cast.js'
+import { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
+import { tokensOf } from '../agent-run/tokenChain.js'
 import { api } from '../api.js'
 
 vi.mock('../api.js', () => ({ api: { consoleData: vi.fn(), runConsolePreset: vi.fn(), run: vi.fn(), reset: vi.fn(), signInSubmit: vi.fn(), saveRecording: vi.fn() } }))
@@ -22,7 +24,9 @@ const completed = { ...empty, tokens: [completedToken], trace: [{ id: 's1', hopI
 const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {} : { journalIds: result.executed || [] }), ...overrides })
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
-beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
+beforeEach(() => {
+  window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers() })
 
 describe('Console first preparation', () => {
@@ -545,7 +549,7 @@ describe('Console first preparation', () => {
 
   it('8: the Sequence detail container and long narratives cannot overlap the request column', () => {
     const prepared = readFileSync('src/preparation/preparation.css', 'utf8')
-    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.evcol__panel:has\(> \[data-testid="sequence-view"\]\)\s*\{\s*container:\s*flow-detail \/ inline-size;/)
+    expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.evcol__panel > \.evcol__view:has\(\[data-testid="sequence-view"\]\)\s*\{\s*container:\s*flow-detail \/ inline-size;/)
     expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.sdp__col\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);[^}]*overflow-wrap:\s*anywhere;/)
   })
 

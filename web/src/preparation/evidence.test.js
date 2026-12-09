@@ -89,11 +89,24 @@ describe('Console evidence projection', () => {
     expect(laterSignIn.tokens).toEqual([newerPerson])
   })
 
+  it('retains all six specific hop titles after catalog enrichment', () => {
+    const steps = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts'].map((id, n) => ({ id, n: n + 1, title: id === 'mcp-payouts' ? 'Token -> MCP: query_account_payouts' : `Lab hop ${n + 1}` }))
+    const trace = steps.map(({ id }, n) => ({ id: `hop-${n}`, hopId: id, status: id === 'mcp-payouts' ? 'refused' : 'completed', detail: {} }))
+    const hops = evidenceForTrace({ source: 'mock', hops: steps, trace }, trace.map((entry) => entry.id))
+    expect(hops.map((hop) => hop.title)).toEqual([...steps.slice(0, 5).map((step) => step.title), 'Token -> MCP: query_account_payouts'])
+    expect(hops.map((hop) => hop.label)).toEqual(hops.map((hop) => hop.title))
+    expect(hops.map((hop) => hop.narrative)).toEqual(hops.map((hop) => hop.title))
+    expect(hops.some((hop) => hop.title === 'Agent token (live)')).toBe(false)
+    expect(hops[5].verdict).toBe('deny')
+  })
+
   it('reports results without claiming an authorization permit', () => {
     expect(replyForAction({ ok: true, reason: 'awaiting-sign-in' }, data).text).toMatch(/sign in/i)
     expect(replyForAction({ ok: true }, data, null, ['s1', 'd1', 'm1']).text).toMatch(/local backends/i)
     expect(replyForAction({ ok: true }, data, null, ['d1']).text).toMatch(/routing, not an authorization permit/i)
     expect(replyForAction({ ok: true }, { ...data, trace: [{ ...trace[1], detail: { decision: { matched: false } } }] }, null, ['d1']).text).toMatch(/no specialist/i)
     expect(replyForAction({ ok: false }, data).text).toMatch(/could not complete/i)
+    const rows = [{ payoutId: 'po_8821', amount: 1840.2, date: '2026-10-19' }, { payoutId: 'po_8814', amount: 2185.1, date: '2026-10-16' }]
+    expect(replyForAction({ ok: true }, { ...data, trace: [{ ...trace[2], detail: { ...trace[2].detail, result: { ...trace[2].detail.result, payouts: rows } } }] }, null, ['m1']).text).toBe('Your recent payouts are po_8821: USD 1840.20 on 2026-10-19; po_8814: USD 2185.10 on 2026-10-16. These are simulated Mock results, not a live account query.')
   })
 })

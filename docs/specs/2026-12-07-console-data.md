@@ -37,8 +37,4 @@ The lab executes structured hops, not arbitrary free-text prompts. Presets will 
 ## Verification plan
 Write failing adapter/API tests first; verify behavior-specific red checks with targeted mutations, then implement and rerun. Run the full server/web suites, doctor, build, pins and repository guards sequentially on the Air, or disclose local fallback after `air-test` exit 3. Build and boot the isolated Mock image on port 7721 without an env file, verify `/api/health` and `/api/info`, and browser-check the unchanged Details page plus the new data endpoint. Obtain independent exact-diff review. No merge or deployment.
 
-The superseding Console-first lab spec uses the explicitly supplied kit commit
-`20dae6b7d67455fe6cbf229377ad83c54c1f1b59`. **BLOCKED for merge: kit publication —
-that commit is not on AI-DEMO-Standalone `main` because #1162 was closed.** This
-feed remains; the shared PR publication and owner review are required before the
-lab PR leaves draft.
+Historical at this spec's 2026-12-07 baseline: the superseding Console-first spec used the explicitly supplied kit commit `20dae6b7d67455fe6cbf229377ad83c54c1f1b59`, whose #1162 publication was closed. That blocker is now superseded. PR #47's current adapter uses published AI-DEMO-Standalone `8241392c8c0f0657167cf495f2872c9dbca4a7e9`, verified by exact local Git objects with no `curl` fallback. Current acceptance status, the measured phone-fit and door-5xx announcement residuals, and remaining verification are in `2026-12-09-pr47-review-remediation.md`.

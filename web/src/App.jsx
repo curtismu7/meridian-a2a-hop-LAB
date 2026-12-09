@@ -6,6 +6,7 @@ import { loadDiagram, DIAGRAM_IDS } from './diagrams/index.js'
 import DiagramView from './DiagramView.jsx'
 import Hop from './Hop.jsx'
 import SignInForm from './SignInForm.jsx'
+import ModeBanner from './ModeBanner.jsx'
 import CapturedTokens from './CapturedTokens.jsx'
 import VerifyMark from "./components/VerifyMark.jsx";
 import { applyFontSize } from './top-menu/TopMenu.jsx'
@@ -319,7 +320,7 @@ export default function App() {
   const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
   const barProps = {
     ...menu,
-    brand: { mark: 'PA', name: `${AIRLINE.shortName} A2A, one hop at a time`, href: '#' },
+    brand: { mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, href: '#', logo: { src: './branding/ping-identity.svg', alt: `${AIRLINE.name} · A2A, one hop at a time; Ping Identity`, width: 138, height: 24 } },
     nav: { items: [{ id: 'agent', label: 'Console' }, { id: 'steps', label: 'Step through' }], current: view === 'preparation' ? 'agent' : 'steps', onSelect: (id) => {
       setView(id === 'steps' ? 'walkthrough' : 'preparation')
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
@@ -333,7 +334,7 @@ export default function App() {
       {view === 'walkthrough' && header}
       <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
       {(error || resetError) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
-      <section className="banner simulation" aria-label="Mode and source"><span className={`shell-badge${mode === 'real' ? ' shell-badge--real' : ''}`} data-testid="mode-badge">{mode === 'real' ? 'Real' : 'Mock'}</span> {fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
+      {view === 'preparation' && <ModeBanner source={mode} banner={info?.banner ? fillCast(info.banner) : undefined} />}
       <ReturnLink app="meridian-a2a-hop" />
       <div className={`console-host console-host--${consoleHeader.view}`} hidden={view !== 'preparation'}>
       <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />
@@ -362,6 +363,9 @@ export default function App() {
         <div className="main-pane">
           {current === 'sign-in' && piFlow && !state['sign-in']?.response?.access_token && (
             <SignInForm
+              source={mode}
+              banner={info?.banner ? fillCast(info.banner) : undefined}
+              simulation
               flowStatus={piFlow.status}
               demoUser={demoUser}
               onSubmit={async ({ username, password }) => {

@@ -15,7 +15,17 @@ jobs:
           node-version: 26
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w web
-      - run: npm test
+      # Checkout the pinned canonical commit during CI setup. The test then reads
+      # only its local Git objects, with no network fallback in the test itself.
+      - name: Checkout pinned Console canonical source
+        run: |
+          canonical="$RUNNER_TEMP/AI-DEMO-Standalone"
+          git init "$canonical"
+          git -C "$canonical" remote add origin https://github.com/curtismu7/AI-DEMO-Standalone.git
+          git -C "$canonical" fetch --depth=1 origin 8241392c8c0f0657167cf495f2872c9dbca4a7e9
+          git -C "$canonical" checkout --detach FETCH_HEAD
+          test "$(git -C "$canonical" rev-parse HEAD)" = 8241392c8c0f0657167cf495f2872c9dbca4a7e9
+      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test
       - run: STANDALONE_UI_CANONICAL_URL=https://raw.githubusercontent.com/curtismu7/AI-DEMO-Standalone/main/shared/standalone-ui.css bash scripts/check-ui-standard.sh
 
   gitleaks:
