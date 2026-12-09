@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createNetguard } from './netguard.js'
 import { createWorkspaces, DEFAULT_WORKSPACE, WORKSPACE_HEADER } from './workspaces.js'
-import { createFlow } from './flow/orchestrator.js'
+import { createFlow, ExperimentBoundaryError } from './flow/orchestrator.js'
 import { createRealFlow } from './flow/realFlow.js'
 import { shelfInfo } from './shelfLink.js';
 import { createRunLog, observeStep, observeSignIn, buildRunRecord } from './runLog.js'
@@ -21,7 +21,7 @@ import { mockRun, evidenceForTrace } from './recordingSupport.js'
 // runLog / runLogWrite: the run's decision log and where its one-line-per-decision output goes (stdout by default). runObsReaders: the
 // log readers for a Real record (readersFromEnv() by default: Elasticsearch with a read-only key, nothing else unless opted in).
 // realFlow: replaces the Real flow (the tests inject a fake, since the real one needs a live PingOne tenant).
-export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, realFlow: injectedRealFlow, recordingConfig: injectedRecordingConfig = recordingConfig, mockTwin = mockRun, replay = loadRecordings({ dir: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../recordings'), labVersion: packageInfo.version }) } = {}) {
+export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, flow: injectedMockFlow, realFlow: injectedRealFlow, recordingConfig: injectedRecordingConfig = recordingConfig, mockTwin = mockRun, replay = loadRecordings({ dir: path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../recordings'), labVersion: packageInfo.version }) } = {}) {
   const app = express()
   app.disable('x-powered-by')
   // DNS-rebinding defence, matching obo-lab-LAB's hostCheck: only Host counts, never X-Forwarded-Host.
@@ -57,7 +57,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       return origins
     },
   })
-  const flow = createFlow()
+  const flow = injectedMockFlow ?? createFlow()
   const realFlow = injectedRealFlow ?? createRealFlow({ netguard })
   const runLog = injectedRunLog ?? createRunLog({ write: runLogWrite })
   // The synchronous shared scrubber receives an already-built deterministic Mock
@@ -202,10 +202,10 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   async function executeStep({ source, step, overrides, workspaceId, current = () => true }) {
     if (!current()) return { cancelled: true }
     const before = new Set(source === 'real' ? realFlow.captured : flow.captured)
-    const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides)
+    const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides, { id: workspaceId })
     if (!current()) return { cancelled: true }
     const entry = step === 'sign-in' ? recordSignIn({ source, result, workspaceId, before })
-      : runLog.recordStep({ source, stepId: step, result, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+      : runLog.recordStep({ source, stepId: step, result, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
     return { ...result, entry }
   }
@@ -213,6 +213,10 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   app.post('/api/flow/run', async (req, res) => {
     const { step, overrides } = req.body || {}
     const result = await enqueue((current) => executeStep({ source: mode(), step, overrides, workspaceId: req.workspaceId, current }), { cancel: true })
+      .catch((error) => {
+        if (error instanceof ExperimentBoundaryError) return { ok: false, step, status: error.status, variant: overrides?.refusal, variantOutcome: 'unknown', outcome: 'The Mock experiment is available only in the default workspace. Its in-memory tokens are not workspace-scoped.', response: { error: error.code, error_description: error.message } }
+        throw error
+      })
     if (result.cancelled) return res.status(409).json({ error: 'execution_cancelled' })
     const { entry: _entry, ...response } = result
     res.json(response)

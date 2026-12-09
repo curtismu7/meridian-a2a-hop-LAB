@@ -8,4 +8,8 @@
   color: var(--console-text);
   box-shadow: inset 3px 0 var(--console-link);
 }
-[data-testid="preparation-view"] .agentcol__suggest { margin: 10px 12px 0; }
+[data-testid="preparation-view"] .agentcol__suggest { width: 100%; box-sizing: border-box; margin: 10px 0 0; }
+/* Raw Classic evidence stays readable without widening a phone. Only the
+   educational token/delegation data scrolls; Console and Details are redacted. */
+.console-host[hidden] + .page #delegation-chain { overflow-x: auto; }
+.console-host[hidden] + .page .hop { min-width: 0; }

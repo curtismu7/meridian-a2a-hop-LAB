@@ -30,11 +30,21 @@ function safeResponse(entry, recorded = false) {
     body.resultSource = SOURCE_LABELS[d.resultSource] ? d.resultSource : 'lab-guard'
     body.checks = (Array.isArray(d.gatewayTrace) ? d.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map((decision) => ({ label: text(decision?.label, 120) || 'Gateway check', outcome: ['pass', 'fail', 'skipped', 'info'].includes(decision?.outcome) ? decision.outcome : 'info', basis: stageOf(decision).basis })))
   }
-  const response = { ...(int(d.status) ? { status: d.status } : {}), body }
+  // Project the received status from the entry, not the lab's outer HTTP status.
+  // Token claims sit in the real body beside the redacted token field, never raw.
+  const response = { ...(int(d.response?.status) ? { status: d.response.status } : {}), body }
+  if (d.renewsChain === true) body.renewedGeneration = true
   if (!recorded && Array.isArray(entry.tokens)) for (const token of entry.tokens.slice(0, 20)) {
     if (!token || typeof token !== 'object' || token.raw !== null || token.redacted !== true) continue
     const role = ['person', 'external-agent-domain', 'payouts-specialist'].includes(token.role) ? token.role : 'captured'
-    body[`${role}_token`] = { redacted: true, claims: token.claims && typeof token.claims === 'object' ? token.claims : {} }
+    // Decoded claims make one redacted token entry in the shared viewer. Keep
+    // the masked marker in the sibling token field for the step's raw JSON.
+    body[`${role}_token`] = '<redacted>'
+    // The shared token viewer reads a decoded `claims` object while keeping its
+    // raw sibling masked; the server owns every key and value in this projection.
+    // The shared walker lists decoded claims only alongside their issuer.
+    body[role] = { claims: typeof token.claims?.iss === 'string' ? { iss: text(token.claims.iss, 500) } : {} }
+    if (typeof token.claims?.sub === 'string') body[role].claims.sub = token.claims.sub.slice(0, 200)
   }
   return response
 }
@@ -53,7 +63,7 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
     const stages = (Array.isArray(detail.gatewayTrace) ? detail.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map(stageOf))
     const note = routerNoMatch ? 'The concierge matched no specialist, so no specialist tool was called.' : entry.status === 'awaiting-input' ? 'Sign-in is waiting for credentials. No turn is replayed automatically.' : text(detail.note || entry.reason || (verdict === 'ok' ? `${title} completed.` : 'The step did not produce a readable result.')) || 'No result was recorded.'
     const source = recorded?.source === 'recorded' ? 'recorded' : data?.source === 'real' ? 'real' : 'mock'
-    const decision = entry.hopId === 'mcp-payouts' && (verdict === 'deny' || detail.gatewayContacted === true) ? {
+    const decision = entry.hopId === 'mcp-payouts' && (verdict === 'deny' || verdict === 'ok' && detail.gatewayContacted === true) ? {
       outcome: verdict === 'deny' ? 'DENY' : stages.some((stage) => stage.result === 'fail') ? 'DENY' : 'RESULT',
       by: SOURCE_LABELS[detail.resultSource] || 'Privilege door',
       reasons: [note],
@@ -63,7 +73,9 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
       kind: KINDS[entry.hopId], from: actors[0], to: actors[1], title, label: title, narrative: title,
       verdict, note, noCall: entry.status === 'awaiting-input', fact: verdict === 'deny' ? 'refused' : verdict === 'error' ? 'unclear' : routerNoMatch ? 'no specialist' : 'completed',
       source, mock: source === 'mock', ...(source === 'recorded' ? { recordedAt: recorded.recordedAt } : {}),
-      request: { text: `POST /api/console-data/run · fixed preset hop: ${entry.hopId}` },
+      // Only the adapter's fixed allow-listed request shape crosses into Details.
+      // Neither the Console wrapper action nor untrusted upstream request text does.
+      request: detail.request ? { method: detail.request.method, ...(detail.request.method === 'LOCAL' ? { text: detail.request.purpose || 'Local processing' } : {}), body: detail.request } : {},
       response: safeResponse(entry, source === 'recorded'), ...(stages.length ? { stages } : {}), ...(decision ? { decision } : {}),
     }
   })

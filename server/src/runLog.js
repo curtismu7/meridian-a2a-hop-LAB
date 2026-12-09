@@ -41,11 +41,20 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
 
   return {
     record,
-    recordStep({ source, stepId, result, workspaceId = 'default', newTokens = [] }) {
+    recordStep({ source, stepId, result, overrides = {}, workspaceId = 'default', newTokens = [] }) {
       if (result.error === 'no_flow') return null
       const key = `${source}:${workspaceId}`
       const completedSignIn = stepId === 'sign-in' && result.ok === true && (source === 'mock' ? result.status === 200 : Boolean(result.response?.access_token))
       let group = activeRuns.get(key)
+      if (stepId === 'sign-in' && !completedSignIn) {
+        // A failed replacement keeps only the still-valid person credential and
+        // the descendants made with it. Older attempts and unrelated leading
+        // steps are not another generation of this restored run.
+        const good = group?.entries.findLast((run) => run.stepId === 'sign-in' && run.result.ok === true && (run.result.status === 200 || run.result.response?.access_token))
+        group = good
+          ? { ...group, entries: group.entries.slice(group.entries.indexOf(good)).filter((run) => run.stepId !== 'sign-in' || run === good) }
+          : { runId: `run-${++seq}`, entries: [] }
+      }
       if (completedSignIn || result.renewsChain) {
         // A completed person sign-in starts a fresh generation. A new external generation
         // keeps only its valid person phase. Failed/waiting attempts keep actual evidence.
@@ -61,7 +70,7 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
       }
       activeRuns.set(key, group)
 
-      group.entries.push({ id: `step-${++seq}`, runId: group.runId, source, stepId, result, workspaceId, newTokens: [...newTokens], at: new Date(clock()).toISOString() })
+      group.entries.push({ id: `step-${++seq}`, runId: group.runId, source, stepId, result, overrides, workspaceId, newTokens: [...newTokens], at: new Date(clock()).toISOString() })
       if (group.entries.length > STEP_CAP) {
         // Drop this group's old descendant evidence, never another mode/workspace.
         // Carry only a completed person credential which the engine still holds.
@@ -77,12 +86,15 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
     invalidateCredentials: () => {
       // A mode reset clears the engines, not the per-mode evidence journals.
       // A later journal hit must not bypass sign-in or claim an old token.
-      for (const [key, group] of activeRuns) activeRuns.set(key, {
-        ...group,
-        entries: group.entries.map((run) => run.result.response?.access_token
-          ? { ...run, result: { ...run.result, response: { ...run.result.response, access_token: null } }, newTokens: [] }
-          : run),
-      })
+      for (const [key, group] of activeRuns) {
+        // Keep only the invalidated person reply. Every descendant depended on
+        // credentials which the engine no longer has, in either mode.
+        const signIns = group.entries.filter((run) => run.stepId === 'sign-in')
+        const valid = signIns.findLast((run) => run.result.response?.access_token)
+        const entries = (valid ? [valid] : signIns.slice(-1))
+          .map((run) => run.result.response?.access_token ? { ...run, result: { ...run.result, response: { ...run.result.response, access_token: null } }, newTokens: [] } : { ...run, newTokens: [] })
+        activeRuns.set(key, { ...group, entries })
+      }
     },
     reset: () => { events = []; activeRuns = new Map() },
   }
@@ -131,24 +143,26 @@ export function observeStep({ source, stepId, result, who = {} }) {
 
   if (stepId === 'sign-in' && source === 'mock' && typeof result.status === 'number') {
     const ok = result.status === 200
-    out.push({ ...base, layer: 'person', outcome: ok ? 'allowed' : 'refused', product: 'lab mock issuer', actor: who.sub || 'unknown',
+    const upstreamError = result.status === 408 || result.status === 429 || result.status >= 500
+    out.push({ ...base, layer: 'person', outcome: ok ? 'allowed' : upstreamError ? 'info' : 'refused', level: result.status >= 500 ? 'WARN' : undefined, product: 'lab mock issuer', actor: who.sub || 'unknown',
       line: `sign-in layer=person status=${lineValue(result.status, 4)}`,
-      message: ok ? `Mock sign-in of ${text(who.sub, 60)}: the mock issuer issued a person token` : `Mock sign-in was rejected (HTTP ${result.status})`,
+      message: ok ? `Mock sign-in of ${text(who.sub, 60)}: the mock issuer issued a person token` : upstreamError ? `Mock sign-in failed upstream (HTTP ${result.status}). No refusal was reported` : `Mock sign-in was rejected (HTTP ${result.status})`,
       detail: { status: result.status } })
   }
 
   if ((stepId === 'third-party-exchange' || stepId === 'exchange-payouts') && typeof result.status === 'number' && !['no_person_token', 'no_payouts_token', 'stale_run', 'missing_external_tokens', 'expired_external_tokens', 'unsupported_real_override'].includes(result.response?.error)) {
     const variantOutcome = source === 'real' ? result.variantOutcome : null
     const transportError = source === 'real' && ['exchange_unreachable', 'signin_unreachable'].includes(result.response?.error)
+    const upstreamError = transportError || result.status === 408 || result.status === 429 || result.status >= 500
     const ok = variantOutcome ? variantOutcome === 'accepted' : result.status < 400
-    const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : transportError ? 'info' : ok ? 'allowed' : 'refused'
+    const outcome = variantOutcome ? variantOutcome === 'accepted' ? 'allowed' : variantOutcome === 'refused' ? 'refused' : 'info' : upstreamError ? 'info' : ok ? 'allowed' : 'refused'
     const skipped = result.variant === 'skip-concierge'
     const what = stepId === 'third-party-exchange' ? 'external agent to a domain token' : skipped ? 'person to the payouts specialist, skipping the concierge actor' : 'concierge to the payouts specialist'
     const err = errorParts(result.response?.error)
     const issued = skipped ? `Exchange ${what}: issued for ${text(subject, 60)}; PingOne acceptance is expected and the delegated-access check is at the next door Send` : `Exchange ${what}: issued, acting for ${text(subject, 60)}`
-    out.push({ ...base, layer: 'agent', outcome, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
+    out.push({ ...base, layer: 'agent', outcome, level: result.status >= 500 ? 'WARN' : undefined, product: source === 'mock' ? 'lab mock issuer' : 'PingOne token endpoint',
       line: `exchange layer=agent step=${lineValue(stepId)} status=${lineValue(result.status, 4)}`,
-      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`})` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
+      message: outcome === 'info' ? `Exchange ${what}: could not test ${variantOutcome ? 'the variant ' : ''}(${err.text || `HTTP ${result.status}`}). No refusal was reported` : ok ? issued : `Exchange ${what} was rejected: ${err.text || `HTTP ${result.status}`}`,
       detail: { step: stepId, status: result.status, ...err.detail, ...(variantClaims ? { user: subject, ...(variantActor ? { agent: actor } : {}) } : {}) } })
   }
 
@@ -190,7 +204,7 @@ export function observeStep({ source, stepId, result, who = {} }) {
       const ex = result.gatewayTrace?.[0]
       if (ex && typeof ex.status === 'number') {
         const outcome = doorReplyOutcome(ex.status, result.response)
-        const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : ''
+        const why = outcome === 'refused' && ex.status === 200 ? ' with an error in its answer' : outcome === 'info' && ex.status === 200 ? ', but the answer could not be read as a tool result' : outcome === 'info' ? '. No reported permit or refusal' : ''
         out.push({ ...eventBase, layer: 'gateway', outcome, level: ex.status >= 500 ? 'WARN' : undefined, product: 'Privilege door reply',
           line: `door layer=gateway reply status=${lineValue(ex.status, 4)}`,
           message: `The Privilege gateway replied HTTP ${ex.status}${why} to the ${result.variant === 'skip-concierge' ? 'actor-less token call' : 'door call'}. This is the reply the lab received, not a gateway log line`,
@@ -213,8 +227,8 @@ export function observeStep({ source, stepId, result, who = {} }) {
 export function observeSignIn({ source, outcome, who = {} }) {
   if (source !== 'real') return []
   const ok = outcome?.ok === true
-  const transportError = outcome?.response?.error === 'signin_unreachable'
-  return [{ source, sub: who.sub, actor: who.sub || 'unknown', layer: 'person', outcome: ok ? 'allowed' : transportError ? 'info' : 'refused', product: 'PingOne sign-in reply',
+  const upstreamError = outcome?.response?.error === 'signin_unreachable' || outcome?.status === 408 || outcome?.status === 429 || outcome?.status >= 500
+  return [{ source, sub: who.sub, actor: who.sub || 'unknown', layer: 'person', outcome: ok ? 'allowed' : upstreamError ? 'info' : 'refused', level: outcome?.status >= 500 ? 'WARN' : undefined, product: 'PingOne sign-in reply',
     line: `sign-in layer=person status=${lineValue(outcome?.status ?? 'none', 4)}`,
     message: ok ? 'PingOne accepted the sign-in and the code exchange answered with a token. This is a reply the lab received, not an audit entry' : `PingOne did not complete the sign-in (HTTP ${outcome?.status ?? 'unknown'})`,
     detail: { status: outcome?.status } }]

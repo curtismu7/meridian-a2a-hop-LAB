@@ -24,6 +24,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 describe('Real variant API payloads', () => {
   it('sends only the named unknown-issuer ID, with no client-built request fields', async () => {
     render(<App />)
+    fireEvent.click(await screen.findByTestId('nav-steps'))
     fireEvent.click(await screen.findByRole('button', { name: /External agent arrives/ }))
     await screen.findByTestId('hop-external-agent')
     fireEvent.click(screen.getByRole('button', { name: /Try a refusal: Unknown issuer/ }))
@@ -37,6 +38,7 @@ describe('Real variant API payloads', () => {
     ['Skip concierge', 'exchange-payouts', 'Exchange concierge payouts', 'skip-concierge'],
   ])('sends the fixed id and no editable request fields: %s', async (label, step, title, refusal) => {
     render(<App />)
+    fireEvent.click(await screen.findByTestId('nav-steps'))
     fireEvent.click(await screen.findByRole('button', { name: new RegExp(title) }))
     await screen.findByTestId(`hop-${step}`)
     await waitFor(() => expect(document.querySelector('.refusal-chip')).not.toBeNull())

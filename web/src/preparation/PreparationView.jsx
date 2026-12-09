@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import ConsoleViews from '../agent-run/ConsoleViews.jsx'
+import ConsoleViews, { nextConsoleStep } from '../agent-run/ConsoleViews.jsx'
 import AgentColumn from '../agent-run/AgentColumn.jsx'
 import EvidenceColumn from '../agent-run/EvidenceColumn.jsx'
 import useRevealedHops from '../agent-run/useRevealedHops.js'
@@ -40,7 +40,8 @@ export function createPreparationStore() {
   }
 }
 
-export default function PreparationView({ source = 'mock', demoUser = '', ready = true, onReset, resetRef, active = true, shellBar = {} }) {
+
+export default function PreparationView({ source = 'mock', demoUser = '', ready = true, onReset, onEvidence, resetRef, active = true, shellBar = {} }) {
   const [data, setData] = useState({ ...EMPTY, source })
   const [turns, setTurns] = useState([])
   const [draft, setDraft] = useState('')
@@ -55,34 +56,43 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const viewRef = useRef(null)
   const generation = useRef(0)
   const dataRef = useRef(data)
+  const onEvidenceRef = useRef(onEvidence)
+  onEvidenceRef.current = onEvidence
   const draftRef = useRef(draft)
   const sequence = useRef(0)
   const sending = useRef(false)
-  const selectedPreset = useRef(null)
-  const historyRef = useRef(history)
-  historyRef.current = history
   dataRef.current = data
   draftRef.current = draft
   const updateDraft = (value) => { draftRef.current = value; setDraft(value) }
   const live = useRevealedHops({ hops: run.hops, runKey: run.key, animate: run.key !== 'restored' })
+  const stepAvailable = nextConsoleStep({ hops: run.hops, live })
 
   useEffect(() => {
     const token = ++generation.current
     sending.current = false
     setData({ ...EMPTY, source }); setTurns([]); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
-    api.consoleData().then(({ status, body }) => {
-      if (generation.current !== token || status !== 200 || body?.source !== source) return
-      const enriched = { ...body, trace: safeConsoleTokens(body?.trace) }
-      setData(enriched)
-      // Existing completed evidence is restored without replaying a turn. No automatic prompt runs after mode change or load.
-      const ids = (enriched.trace || []).map((entry) => entry.id)
-      setRun({ hops: evidenceForTrace(enriched, ids), key: 'restored', recording: null })
-    }).catch(() => {})
+    restore().then(() => {}).catch(() => {})
+    function restore() {
+      return api.consoleData().then(({ status, body }) => {
+        if (generation.current !== token || status !== 200 || body?.source !== source) return
+        const enriched = { ...body, trace: safeConsoleTokens(body?.trace) }
+        setData(enriched)
+        // Existing completed evidence is restored without replaying a turn. No automatic prompt runs after mode change or load.
+        const ids = (enriched.trace || []).map((entry) => entry.id)
+        const hops = evidenceForTrace(enriched, ids, enriched.trace)
+        setRun({ hops, key: 'restored', recording: null })
+        if (hops.length) setTurns([{ id: 'restored', you: null, who: 'Agent', text: 'Restored this run’s recorded evidence. No hop was replayed.', steps: hops, runKey: 'restored' }])
+        onEvidenceRef.current?.(enriched)
+      })
+    }
     return () => { generation.current += 1 }
   }, [source])
 
   useEffect(() => { if (live.last) setSelected(live.last.n) }, [live.revealed, run.key]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!live.playing) setTurns((items) => items.map((turn) => turn.working && turn.runKey === run.key ? { ...turn, working: false } : turn)) }, [live.playing, run.key])
+  useEffect(() => {
+    const done = live.done || live.skipped || live.revealed >= run.hops.length
+    if (done) setTurns((items) => items.map((turn) => turn.working && turn.runKey === run.key ? { ...turn, working: false } : turn))
+  }, [live.done, live.skipped, live.revealed, run.hops.length, run.key])
 
   const suggestions = useMemo(() => ({
     label: 'All prompts',
@@ -108,7 +118,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     try {
       const result = await createPreparationStore().send(said, { data: dataRef.current })
       if (generation.current === token) {
-        if (result.data?.source === source) setData(result.data)
+        if (result.data?.source === source) { setData(result.data); onEvidenceRef.current?.(result.data) }
         const hops = result.hops || []
         const key = `action-${id}`
         setRun({ hops, key, recording: result.recorded || null })
@@ -123,6 +133,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     }
   }
 
+  // The shared composer.step reveals an existing hop via live.stepForward().
+
   async function startOver() {
     const token = ++generation.current
     sending.current = false
@@ -130,10 +142,13 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
     try {
       await onReset?.()
+      if (generation.current !== token) return
+      onEvidenceRef.current?.({ ...EMPTY, source })
       // Reset clears the journal, not the fixed prompt catalog that enables the next turn.
       const { status, body } = await api.consoleData()
       if (generation.current === token && status === 200 && body?.source === source) {
         setData({ ...body, trace: safeConsoleTokens(body.trace) })
+      onEvidenceRef.current?.({ ...body, trace: safeConsoleTokens(body.trace) })
       }
     } catch {
       if (generation.current === token) setError('The local conversation is clear, but the lab reset did not complete.')
@@ -143,11 +158,29 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   // App keeps this controller mounted across Step through. Restore Console only
   // after a real hidden -> active return: an initial +details=1 mount is a deep
   // link, not a tab return. Keep one agent, one conversation and one run.
+  const activeRef = useRef(active)
+  activeRef.current = active
   const wasActive = useRef(active)
   useEffect(() => {
     const returned = active && !wasActive.current
     wasActive.current = active
-    if (!returned || !viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
+    if (!returned) return
+    const token = ++generation.current
+    // This tab owns every operation it started. Returning invalidates late
+    // replies and releases their locks; a fresh prompt/export/sign-in may start.
+    sending.current = false
+    setSignBusy(false)
+    setCaptureBusy(false)
+    setCaptureMessage('')
+    setTurns((items) => items.map((turn) => turn.working ? { ...turn, working: false, text: turn.text || 'The previous request was cancelled by leaving this tab. No new result is claimed.' } : turn))
+    void api.consoleData().then(({ status, body }) => {
+      if (generation.current !== token || status !== 200 || body?.source !== source) return
+      const enriched = { ...body, trace: safeConsoleTokens(body.trace) }
+      setData(enriched)
+      setRun({ hops: evidenceForTrace(enriched, (enriched.trace || []).map((entry) => entry.id), enriched.trace), key: `refreshed-${token}`, recording: null })
+      onEvidenceRef.current?.(enriched)
+    }).catch(() => {})
+    if (!viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
     const control = [...viewRef.current.querySelectorAll('[data-testid=extra-view-switch]')]
       .find((element) => element.textContent === 'Console view')
     control?.click()
@@ -171,7 +204,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       if (latest.status === 200 && latest.body?.source === 'real') {
         const refreshed = { ...latest.body, trace: safeConsoleTokens(latest.body.trace) }
         setData(refreshed)
-        setRun({ hops: evidenceForTrace(refreshed, (refreshed.trace || []).map((entry) => entry.id)), key: `signed-in-${token}`, recording: null })
+        onEvidenceRef.current?.(refreshed)
+        setRun({ hops: evidenceForTrace(refreshed, (refreshed.trace || []).map((entry) => entry.id), refreshed.trace), key: `signed-in-${token}`, recording: null })
       }
       setWaiting(false)
       setTurns((items) => [...items, { id: `sign-in-${token}`, you: null, who: 'Agent', text: 'Sign-in completed. Send the prompt again to run its remaining steps; the original turn was not replayed.', steps: [] }])
@@ -199,7 +233,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }
 
   const pending = turns.some((turn) => turn.working)
-  const chatTurns = turns.map((turn) => turn.runKey === run.key ? live.done
+  const finished = live.done || live.skipped || live.revealed >= run.hops.length
+  const chatTurns = turns.map((turn) => turn.runKey === run.key ? finished
     ? { ...turn, working: pending, steps: live.shown }
     : { ...turn, working: true, steps: live.shown, text: undefined, outcome: undefined, governance: undefined }
     : turn)
@@ -220,8 +255,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const agent = <AgentColumn
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
     status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
-    turns={chatTurns} live={live} panel={signInPanel} onStartOver={startOver}
-    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send' }}
+    turns={chatTurns} live={live} panel={signInPanel} excludeFromViewSwitcher
+    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send', step: { disabled: !stepAvailable, title: stepAvailable ? 'Reveal the next reported hop' : 'No further reported hop to reveal', onStep: live.stepForward } }}
   />
   const evidence = <EvidenceColumn
     hops={run.hops} shown={live.shown} started={run.hops.length > 0} selected={selected} onSelect={setSelected} onCloseDetail={() => setSelected(null)}
@@ -231,49 +266,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     flowControls={false}
   />
 
-  // The kit has no preset onSelect/used props yet: annotate its existing buttons
-  // after every history/category change without editing or replacing those controls.
-  useEffect(() => {
-    const root = viewRef.current
-    const used = historyRef.current
-    const annotate = () => {
-      for (const button of root?.querySelectorAll('[data-testid^="console-prompt-"]') || []) {
-        const id = button.getAttribute('data-testid').slice('console-prompt-'.length)
-        const preset = presetsOf(dataRef.current).find((item) => item.id === id)
-        button.setAttribute('aria-pressed', used.includes(preset?.text) ? 'true' : 'false')
-      }
-    }
-    annotate()
-    const observer = new MutationObserver(annotate)
-    if (root) observer.observe(root, { subtree: true, childList: true })
-    return () => observer.disconnect()
-  }, [history])
-  useEffect(() => {
-    const root = viewRef.current
-    if (!root) return undefined
-    const select = (event) => {
-      const control = event.target.closest?.('[data-testid^="console-prompt-"], [data-testid="prompt-suggestions"], [data-testid="preparation-composer"]')
-      if (!control || !root.contains(control)) return
-      if (['prompt-suggestions', 'preparation-composer'].includes(control.getAttribute('data-testid'))) {
-        if (event.type !== 'change') return
-        const preset = presetsOf(dataRef.current).find((item) => item.id === selectedPreset.current)
-        selectedPreset.current = null
-        if (preset) void submit(preset.text)
-        return
-      }
-      const id = control.getAttribute('data-testid').slice('console-prompt-'.length)
-      const preset = presetsOf(dataRef.current).find((item) => item.id === id)
-      if (preset) void submit(preset.text)
-    }
-    const choose = (event) => {
-      const control = event.target.closest?.('[data-testid="prompt-suggestions"], [data-testid="preparation-composer"]')
-      selectedPreset.current = control?.value || null
-    }
-    root.addEventListener('click', select)
-    root.addEventListener('change', select)
-    root.addEventListener('change', choose, true)
-    return () => { root.removeEventListener('click', select); root.removeEventListener('change', select); root.removeEventListener('change', choose, true) }
-  })
+  // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
   const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
   const intro = {
     title: 'PingAir payouts concierge',
@@ -293,8 +286,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }
   return <section ref={viewRef} aria-label="Payouts concierge Console" data-testid="preparation-view">
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} busy={pending || live.playing || !ready} onAsk={updateDraft} agent={agent}
-      layoutProps={{ evidence, onStartOver: startOver, labId: '/meridian-a2a-hop/' }}
+    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={(text) => { void submit(text) }} agent={agent}
+      layoutProps={{ evidence, labId: '/meridian-a2a-hop/' }}
       details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} intro={intro} />
   </section>

@@ -37,7 +37,7 @@ Read, in this order, before anything else:
   4. the reference lab's recorder: standalone/airguard-LAB/video/ (chapters.py, take.py, README.md)
 Invoke the story-mode skill and spec-first. Rules that bite: one worktree and one PR per lab (git worktree add ../<lab>-wt/video -b feat/video-new-standard origin/main);
 vendor shared/story byte for byte from main and regenerate the lab's pin, never edit the copy; curtismu7 GitHub account; no AI attribution anywhere; no force-push;
-check the skills list and use applicable skills (and tell any subagent you start to do the same); Privilege door, key and policy names follow ~/Development/AI-DEMO2/privilege/NAMING-CONVENTION.md (read it before you create or rename one); a credential you create, rotate or find is reported in your final message for Bitwarden, never printed;
+check the skills list and use applicable skills (and tell any subagent you start to do the same); Privilege door, key and policy names follow the owner's current naming convention (read it before you create or rename one); a credential you create, rotate or find is reported in your final message for Bitwarden, never printed;
 heavy runs on the Air with air-test (fall back to local only if exit 3, and say so); the lab's .env never leaves this Mac and is never printed; never stop another
 session's take or lab; READ every still yourself (the leak counter cannot see images); show the owner both cuts and publish only after the owner approves them in
 the conversation; merge only on "merge N". Check with the session that owns the current re-vendor pass before you re-vendor. Update the status table in
