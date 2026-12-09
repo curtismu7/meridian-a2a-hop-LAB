@@ -441,6 +441,9 @@ describe('Console data: current Mock run', () => {
     expect(res.status).toBe(200)
     expect(res.body.data.trace.at(-1).detail.request).toMatchObject({ method: 'POST', door: 'meridian-payments', tool: 'query_account_payouts' })
     expect(res.body.data.trace.at(-1).detail.request.door).not.toBe('meridian-payouts')
+    const hop = evidenceForTrace(res.body.data, res.body.journalIds).at(-1)
+    expect(hop.from).toBe('PingAir payments specialist')
+    expect(hop.to).toBe('Privilege door')
   })
 
   it.each(['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'])('rejects %s in a non-default workspace before executing or recording a prerequisite', async (presetId) => {

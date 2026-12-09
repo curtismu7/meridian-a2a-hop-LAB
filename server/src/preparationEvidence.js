@@ -115,6 +115,9 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
   const hops = trace.map((entry, index) => {
     const { title, ...actors } = locale(data, entry.hopId)
     const detail = entry.detail || {}
+    // A wrong-door experiment is a different reported specialist endpoint, not
+    // evidence that a payouts specialist accepted a payments-tool request.
+    if (entry.hopId === 'mcp-payouts' && detail.request?.door === 'meridian-payments') actors[0] = 'PingAir payments specialist'
     const verdict = entry.status === 'completed' ? 'ok' : entry.status === 'refused' ? 'deny' : 'error'
     const routerNoMatch = entry.hopId === 'concierge-decides' && detail.decision?.matched === false
     const stages = (Array.isArray(detail.gatewayTrace) ? detail.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map(stageOf))
