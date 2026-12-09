@@ -1,5 +1,6 @@
 
-export { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
+import { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
+export { evidenceForTrace }
 
 const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
 
@@ -31,10 +32,13 @@ export function replyForAction(result, data, recording = null, journalIds = null
   if (recording) return { who: 'Recorded run', text: 'This Mock view replays a reviewed, scrubbed recording of a Real run. No live request was made.' }
   if (result.pending || result.reason === 'awaiting-sign-in') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again. I have not replayed your turn or run the remaining steps.' }
   if (result.reason === 'prerequisite-failed') return { who: 'Agent', text: 'I could not complete the request because a prerequisite failed. Its evidence shows where the chain stopped; the trace entry identifies whether it was refused or unclear.' }
-  const trace = journalIds ? (data?.trace || []).filter((entry) => new Set(journalIds).has(entry.id)) : []
+  const trace = journalIds ? reportedTraceIds(data?.trace, journalIds).map((id) => data?.trace?.find((entry) => entry?.id === id)).filter(Boolean) : []
   const last = trace[trace.length - 1]
   if (!last) return { who: 'Agent', text: 'The request finished, but the journal supplied no matching result. I am not inventing a reply.' }
-  if (last.status === 'refused') return { who: 'Agent', outcome: 'DENY', text: `I could not complete that. ${last.reason || 'The step was refused.'}` }
+  if (last.status === 'refused') {
+    const effect = last.detail?.request?.tool === 'take_guest_payment' ? ' No payment was taken.' : ''
+    return { who: 'Agent', outcome: 'DENY', text: `I could not complete that. ${last.reason || 'The step was refused.'}${effect}` }
+  }
   if (last.status === 'unclear') return { who: 'Agent', text: `The result is unclear. ${last.reason || 'No readable tool result was returned.'}` }
   if (last.status === 'awaiting-input') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again.' }
   if (last.hopId === 'concierge-decides' && last.detail?.decision?.matched === false) return { who: 'Concierge', text: 'The concierge matched no specialist for this request. No specialist tool was called and no authorization permit is claimed.' }
@@ -42,6 +46,21 @@ export function replyForAction(result, data, recording = null, journalIds = null
   if (last.hopId === 'mcp-payouts') return { who: 'Agent', text: last.detail?.resultSource === 'local-backends' ? `The local backends returned ${last.detail?.result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : last.detail?.gatewayContacted ? 'The door returned a tool result. The evidence distinguishes its checks from the tool response.' : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
   if (last.detail?.variantOutcome === 'accepted') return { who: 'Agent', text: text(last.reason) || 'The exchange accepted this experiment. Its returned-token evidence is below; no refusal is claimed.' }
   return { who: 'Agent', text: `${locale(data, last.hopId).title} completed. The response and redacted token claims are in Evidence.` }
+}
+
+// The server retains IDs, not prose. A reload restores a short verified history
+// without issuing an action, and never honors an unknown or missing preset ID.
+export function restoredTurns(data) {
+  const presets = presetsOf(data)
+  return (Array.isArray(data?.presetRuns) ? data.presetRuns : []).slice(-20).flatMap((run, index) => {
+    const preset = presets.find((item) => item.id === run?.presetId)
+    const ids = Array.isArray(run?.journalIds) ? run.journalIds.filter((id) => typeof id === 'string').slice(0, 60) : []
+    const selected = reportedTraceIds(data?.trace, ids)
+    if (!preset || !ids.length || !selected.length) return []
+    const hops = evidenceForTrace(data, selected, data?.trace)
+    const reply = replyForAction({}, data, null, selected)
+    return [{ id: `restored-${index + 1}`, you: preset.text, who: reply.who, text: reply.text, outcome: reply.outcome, runKey: 'restored', steps: hops, governance: undefined }]
+  }).slice(-1)
 }
 
 export function redactedTokens(data) {

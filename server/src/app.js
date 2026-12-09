@@ -66,6 +66,18 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
   const recordingCapture = createCapture({ mode, scrub: recordingScrub })
   let engineTail = Promise.resolve()
   let engineGeneration = 0
+  // Retain only server-authorized preset IDs and journal correlation IDs. No prompt
+  // text, credential or token is retained here; Reset invalidates the whole record.
+  const presetRuns = { mock: [], real: [] }
+  const rememberPreset = (source, workspaceId, presetId, journalIds, runId) => {
+    if (workspaceId !== DEFAULT_WORKSPACE) return
+    presetRuns[source] = [{ presetId, journalIds: journalIds.slice(0, 60).map((entry) => entry.id), runId }]
+  }
+  const retainedPresets = (source, workspaceId, runs) => {
+    if (workspaceId !== DEFAULT_WORKSPACE) return []
+    const retained = new Map((runs.entries || []).map((entry) => [entry.id, entry]))
+    return presetRuns[source].filter((action) => action.runId === runs.runId && !runs.truncated && action.journalIds.every((id) => retained.has(id))).map(({ presetId, journalIds }) => ({ presetId, journalIds }))
+  }
   const enqueue = (work, { cancel = false } = {}) => {
     const run = engineTail.then(async () => {
       // Read both generations when dequeued: an earlier reset may have arrived
@@ -164,6 +176,8 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       realFlow.reset()
       runLog.invalidateCredentials()
       recordingCapture.clear()
+      presetRuns.mock = []
+      presetRuns.real = []
       process.env.DEMO_MODE = want
     })
     res.json({ mode: mode() })
@@ -189,6 +203,8 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
         realFlow.reset()
         runLog.reset()
         recordingCapture.clear()
+        presetRuns.mock = []
+        presetRuns.real = []
       })
     }
     res.json({ ok: true })
@@ -259,12 +275,13 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
 
   function consoleDataFor(req) {
     const source = mode()
-    return buildConsoleData({
+    const runs = runLog.stepsForSource(source, req.workspaceId)
+    return { ...buildConsoleData({
       source,
       workspaceId: req.workspaceId,
       steps: flow.STEPS,
-      runs: runLog.stepsForSource(source, req.workspaceId),
-    })
+      runs,
+    }), presetRuns: retainedPresets(source, req.workspaceId, runs) }
   }
 
   // Console projection: never executes a hop. Raw tokens/credentials are redacted at this boundary.
@@ -313,7 +330,11 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
       if (!result) return result
       const journalIds = executionRuns.map((entry) => entry.id)
       const data = buildConsoleData({ source, workspaceId: req.workspaceId, steps: flow.STEPS, runs: runLog.stepsForSource(source, req.workspaceId) })
-      const response = { ...result, data, journalIds }
+      const response = { ...result, data: { ...data, presetRuns: [] }, journalIds }
+      if (!result.pending && !result.reason && !recorded) {
+        rememberPreset(source, req.workspaceId, useCase, executionRuns, data.runId)
+        response.data.presetRuns = retainedPresets(source, req.workspaceId, runLog.stepsForSource(source, req.workspaceId))
+      }
       if (recorded) {
         // A recording is a separate generation of evidence, not a caption over
         // any earlier live journal or token claims.
