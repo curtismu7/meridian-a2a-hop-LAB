@@ -43,6 +43,34 @@ export function createPreparationStore() {
 }
 
 
+export function preparationGraph(hops = null) {
+  const studio = loadDiagram('mh-delegation-chain')
+  const actors = {
+    jordan: cast.person,
+    external: cast.platform,
+    as: 'Northbridge identity issuer',
+    concierge: cast.agent,
+    'payouts-mcp': 'PingAir payouts specialist',
+    payments: 'PingAir payments specialist',
+    'payouts-door': 'Privilege door',
+  }
+  const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
+    ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast).join('; '),
+  }))
+  const paths = [
+    ['jordan', 'concierge'],
+    ['external', 'as'],
+    ['as', 'concierge'],
+    ['concierge', 'as'],
+    ['as', 'payouts-mcp'],
+    ['payouts-mcp', 'payouts-door'],
+    ['payments', 'payouts-door'],
+  ]
+  const edges = paths.map(([source, target], index) => ({ id: `hdefault-${index + 1}`, source: actors[source], target: actors[target] }))
+  const future = edges.map((edge, index) => ({ n: `default-${index + 1}`, from: edge.source, to: edge.target, verdict: 'idle' }))
+  return graphWithRunHops({ nodes, edges, steps: studio.steps }, hops || future)
+}
+
 export default function PreparationView({ source = 'mock', demoUser = '', ready = true, onReset, onEvidence, resetRef, active = true, shellBar = {} }) {
   const [data, setData] = useState({ ...EMPTY, source })
   const [turns, setTurns] = useState([])
@@ -69,6 +97,43 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const updateDraft = (value) => { draftRef.current = value; setDraft(value) }
   const live = useRevealedHops({ hops: run.hops, runKey: run.key, animate: run.key !== 'restored' })
   const stepAvailable = nextConsoleStep({ hops: run.hops, live })
+
+  useEffect(() => {
+    // ConsoleIntro owns the required guide markup. This lab-only enhancement collapses
+    // it on a phone in place, retaining the same list, call-to-action and native semantics.
+    const intro = viewRef.current?.querySelector('.console-intro')
+    const journey = intro?.querySelector('.console-journey')
+    if (!intro || !journey) return undefined
+    journey.id = 'preparation-guide'
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'preparation-guide-toggle'
+    toggle.dataset.testid = 'preparation-guide-toggle'
+    toggle.setAttribute('aria-controls', journey.id)
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 700px)') : { matches: false, addEventListener() {}, removeEventListener() {} }
+    let expanded = false
+    const update = () => {
+      const collapsed = media.matches && !expanded
+      journey.hidden = collapsed
+      toggle.hidden = !media.matches
+      toggle.setAttribute('aria-expanded', String(!collapsed))
+      toggle.textContent = collapsed ? 'How the agent works · 4 steps' : 'Hide the four-step guide'
+    }
+    const onToggle = () => { expanded = !expanded; update() }
+    toggle.addEventListener('click', onToggle)
+    media.addEventListener('change', update)
+    journey.before(toggle)
+    update()
+    // useDiagramHeight exposes its supported keyboard setter on the native control.
+    // Choose the compact default once; a visitor's subsequent drag/keys always win.
+    const diagram = viewRef.current?.querySelector('[aria-label="Diagram height"]')
+    let initialSize
+    if (media.matches && diagram?.getAttribute('aria-valuenow') !== '200') {
+      diagram.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      initialSize = window.setTimeout(() => { diagram.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) }, 0)
+    }
+    return () => { window.clearTimeout(initialSize); toggle.removeEventListener('click', onToggle); toggle.remove(); media.removeEventListener('change', update); journey.hidden = false }
+  }, [source])
 
   useEffect(() => {
     const token = ++generation.current
@@ -303,39 +368,11 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   // Reuse diagram-studio's actors and supported descriptions, but not its
   // hand-positioned Classic coordinates or speculative routes. The kit lays out
-  // these six real endpoints and adds only edges the run actually reported.
-  const graph = useMemo(() => {
-    const studio = loadDiagram('mh-delegation-chain')
-    const actors = {
-      jordan: cast.person,
-      external: cast.platform,
-      as: 'Northbridge identity issuer',
-      concierge: cast.agent,
-      'payouts-mcp': 'PingAir payouts specialist',
-      'payouts-door': 'Privilege door',
-    }
-    const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
-      ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast).join('; '),
-    }))
-    // Neutral paths describe the lab's topology before a preset runs. The kit
-    // joins the same domain actors to actual journal hops once a run exists.
-    const paths = [
-      ['jordan', 'concierge'],
-      ['external', 'as'],
-      ['as', 'concierge'],
-      ['concierge', 'as'],
-      ['as', 'payouts-mcp'],
-      ['payouts-mcp', 'payouts-door'],
-    ]
-    const edges = paths.map(([source, target], index) => ({ id: `hdefault-${index + 1}`, source: actors[source], target: actors[target] }))
-    // Every neutral path needs a future hop so the kit renders its geometry.
-    // Joining an empty graph appends only actual run hops when a preset runs.
-    const future = edges.map((edge, index) => ({ n: `default-${index + 1}`, from: edge.source, to: edge.target, verdict: 'idle' }))
-    return graphWithRunHops({ nodes, edges, steps: studio.steps }, future)
-  }, [])
+  // these seven real endpoints and adds only edges the run actually reported.
+  const graph = useMemo(() => preparationGraph(), [])
   const intro = {
     title: 'PingAir payouts concierge',
-    summary: 'Choose a listed payout request and inspect the recorded decision, requests and redacted tokens.',
+    summary: 'Ask the passenger agent, then inspect its requests, decisions and redacted tokens.',
     steps: [
       { label: 'Choose a request', text: 'A preset fills and sends at once; edited text requires Send.' },
       { label: 'Follow the chain', text: 'Console summarizes the recorded decision and each reported step.' },
