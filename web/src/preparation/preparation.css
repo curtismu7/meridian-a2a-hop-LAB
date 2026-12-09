@@ -1,4 +1,17 @@
 .preparation-note { overflow-wrap: anywhere; }
+/* The shared notice styles load before later shared layouts. This scoped,
+   lab-owned card keeps its info tone and body in a stable single-column grid. */
+[data-testid="preparation-view"] > [data-testid="restored-run-note"][data-tone="info"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--status-info);
+  border-radius: var(--r-md);
+  background: var(--info-bg);
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
+[data-testid="preparation-view"] > [data-testid="restored-run-note"] .notice__body { grid-column: 1; margin: 0; color: var(--text-body); }
 [data-testid="preparation-view"] .rec-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 [data-testid="preparation-view"] .evcol__head { min-width: 0; }
 /* Sequence nests the same detail panel as FlowView: apply its existing narrow

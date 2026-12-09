@@ -7,7 +7,13 @@
 .inline-field { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 
 .dg-node { padding: 8px 12px; border-radius: 8px; max-width: 240px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; border: 2px solid var(--border); background: var(--box-grey); color: var(--on-box); }
-.dg-node span { font-size: 12px; overflow-wrap: anywhere; }
+.diagram .dg-node > span { color: var(--on-box); font-size: 12px; overflow-wrap: anywhere; }
+/* The shared node rule also wins over Passport detail colors inside this box;
+   preserve each detail's documented token against its own surface. */
+.diagram .dk-passport .dk-passport-chip { color: var(--status-info); }
+.diagram .dk-passport .dk-passport-arrow { color: var(--muted); }
+.diagram .dk-passport .dk-up { color: var(--status-warn); }
+.diagram .dk-passport .dk-down { color: var(--status-ok); }
 .dg-node--dark { background: var(--box-dark); }
 .dg-node--red { background: var(--box-red); }
 .dg-node--blue { background: var(--box-blue); }
@@ -29,5 +35,5 @@
 @container diagram (max-width: 600px) {
   .diagram__canvas { height: 1040px; }
   .dg-node { width: 136px; box-sizing: border-box; font-size: 12px; padding: 5px 7px; }
-  .dg-node span { font-size: 11px; }
+  .diagram .dg-node > span { font-size: 11px; }
 }

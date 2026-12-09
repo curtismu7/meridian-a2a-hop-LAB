@@ -31,6 +31,15 @@ describe('Step through diagram', () => {
   it('has a narrow-canvas layout instead of scaling a desktop-wide flow to illegibility', () => {
     expect(readFileSync('src/DiagramView.css', 'utf8')).toMatch(/@container\s+diagram\s+\(max-width:\s*600px\)/)
   })
+  it('gives secondary node text the light-on-box color without recoloring expanded Passport details', () => {
+    const css = readFileSync('src/DiagramView.css', 'utf8')
+    expect(css).toMatch(/\.diagram \.dg-node > span\s*\{[^}]*color:\s*var\(--on-box\);[^}]*font-size:\s*12px;/)
+    expect(css).toMatch(/@container diagram \(max-width: 600px\)\s*\{[^@]*\.diagram \.dg-node > span\s*\{ font-size: 11px; \}/)
+    expect(css).toMatch(/\.diagram \.dk-passport \.dk-passport-chip\s*\{\s*color:\s*var\(--status-info\);\s*\}/)
+    expect(css).toMatch(/\.diagram \.dk-passport \.dk-passport-arrow\s*\{\s*color:\s*var\(--muted\);\s*\}/)
+    expect(css).toMatch(/\.diagram \.dk-passport \.dk-up\s*\{\s*color:\s*var\(--status-warn\);\s*\}/)
+    expect(css).toMatch(/\.diagram \.dk-passport \.dk-down\s*\{\s*color:\s*var\(--status-ok\);\s*\}/)
+  })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); flow.fits.length = 0; flow.viewports.length = 0; delete flow.fit; delete flow.tall })
   it('fits after ReactFlow has measured its nodes and the hidden canvas becomes visible', async () => {
     let measure, observeTarget

@@ -30,3 +30,9 @@ Seven-hop synchronization, one-fault-per-button, held skip-concierge semantics, 
 
 ## Verification plan
 Focused red-green tests, server/web suites, forbidden-filter tests, build, UI/observability pins, audit, isolated E2E and Mock/stubbed-Real browser runs. Capture first screen at 1440 and 375, restored run, and Details screenshots. Independent non-Claude exact-diff review before a normal push; owner merge approval remains required.
+
+## Small round: comment 7541822394
+1. All secondary Step-through node text lines use `--on-box` against their dark box fills in both themes. Expanded Passport details retain their token-based status colors on their own surface. Screenshots at 1440 and 375 cover light and dark.
+2. One fully stubbed Real browser session completes pi.flow sign-in, the six executable Step-through forms and their seventh delegation-chain view, and the six Real Console presets. Compare redacted upstream arguments with `origin/main`; record any difference truthfully, with no tenant call.
+3. The restored-run notice uses the lab's styled status-notice pattern.
+4. No shared-kit or other vendored edits; add focused tests and preserve the earlier acceptance criteria.

@@ -293,7 +293,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     step: (hop) => hop.note,
   }
   return <section ref={viewRef} aria-label="Payouts concierge Console" data-testid="preparation-view">
-    {restoration?.runKey === run.key && <div className="notice" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
+    {restoration?.runKey === run.key && <div className="notice" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
     <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
       layoutProps={{ evidence, labId: '/meridian-a2a-hop/' }}
