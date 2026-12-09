@@ -23,8 +23,50 @@
 /* The empty topology's off-canvas nodes are intrinsic ReactFlow drawing state,
    not page content; its canvas clips them just as the populated canvas does. */
 [data-testid="preparation-view"] .console-diagram__canvas > .topology-view { min-width: 0; overflow: hidden; }
-/* Keep the kit's 280px desktop default and responsive diagram height so the
-   composer and Send are reachable at the standard 1600×1000 review viewport. */
+/* Keep the kit's responsive resize handle. Use the lab's compact desktop
+   presentation below; it preserves all four steps and the complete summary. */
+/* Compact the lab's own presentation of the four-step guide. */
+@media (min-width: 1101px) {
+  [data-testid="preparation-view"] .console-summary,
+  [data-testid="preparation-view"] .console-api-guide { grid-area: auto; }
+  [data-testid="preparation-view"] .console-summary { margin: 0; }
+  [data-testid="preparation-view"] .console-api-guide { margin: 0; padding: 0; border: 0; }
+}
+/* A concise simulation banner fits beside its controls instead of claiming an
+   extra desktop row; its status text remains in the accessibility tree. */
+.app-root > .banner.simulation { margin-top: 4px; padding-top: 4px; padding-bottom: 4px; }
+[data-testid="preparation-view"] .console-diagram { padding: 8px 12px; }
+[data-testid="preparation-view"] .console-diagram > .console-label { padding-bottom: 4px; }
+[data-testid="preparation-view"] .console-intro { margin-bottom: 10px; }
+[data-testid="preparation-view"] .console-title { font-size: 26px; }
+[data-testid="preparation-view"] .console-summary { margin: 6px 0 8px; }
+[data-testid="preparation-view"] .console-journey { gap: 8px; }
+[data-testid="preparation-view"] .console-journey li { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; padding: 6px 8px 6px 32px; }
+[data-testid="preparation-view"] .console-journey li::before { left: 10px; top: 50%; transform: translateY(-50%); }
+[data-testid="preparation-view"] .console-journey strong,
+[data-testid="preparation-view"] .console-journey span { font-size: 12px; line-height: 1.3; }
+[data-testid="preparation-view"] .console-api-guide { margin-top: 6px; padding-top: 4px; }
+/* A collapsed evidence panel is a compact, horizontal disclosure, not a narrow
+   vertical strip. The kit retains its persisted height for re-expansion. */
+@media (min-width: 1101px) {
+  [data-testid="preparation-view"] .console-grid[data-seven-tracks]:has(> .console-trace[data-collapsed="true"]),
+  [data-testid="preparation-view"] .console-grid[data-seven-tracks]:has(> .console-tokens[data-collapsed="true"]) { grid-template-columns: 260px 12px minmax(240px, 1fr) 12px 220px 12px 260px !important; }
+  [data-testid="preparation-view"] .console-grid[data-seven-tracks]:has(> .console-trace[data-collapsed="true"]):has(> .console-tokens[data-collapsed="true"]) { grid-template-columns: 260px 12px minmax(240px, 1fr) 12px 220px 12px 220px !important; }
+}
+[data-testid="preparation-view"] .console-grid[data-seven-tracks] > .console-collapsible[data-collapsed="true"] {
+  align-self: start;
+  height: auto;
+  min-height: 44px;
+}
+[data-testid="preparation-view"] .console-collapsible[data-collapsed="true"] > .console-label {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 42px 8px 12px;
+  overflow-wrap: normal;
+  white-space: normal;
+  writing-mode: horizontal-tb;
+  word-break: normal;
+}
 /* Lab-owned state only: the vendored kit owns these buttons and their layout. */
 [data-testid="preparation-view"] .console-prompt[aria-pressed="true"] {
   border-color: var(--console-link);

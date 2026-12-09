@@ -156,6 +156,22 @@ describe('Console first preparation', () => {
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
   })
 
+  it('keeps collapsed evidence headings horizontal and their height intrinsic', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    for (const name of ['Agent activity', 'Active Tokens']) {
+      fireEvent.click(await screen.findByRole('button', { name: `Collapse ${name}` }))
+      const panel = screen.getByRole('region', { name })
+      expect(panel).toHaveAttribute('data-collapsed', 'true')
+      expect(panel.style.getPropertyValue('--console-panel-height')).toBe('420px')
+    }
+    const css = readFileSync('src/preparation/preparation.css', 'utf8')
+    const collapsed = css.match(/\.console-grid\[data-seven-tracks\] > \.console-collapsible\[data-collapsed="true"\]\s*\{([^}]*)\}/s)?.[1] || ''
+    expect(collapsed).toMatch(/height:\s*auto/)
+    const heading = css.match(/\.console-collapsible\[data-collapsed="true"\] > \.console-label\s*\{([^}]*)\}/s)?.[1] || ''
+    expect(heading).toMatch(/writing-mode:\s*horizontal-tb/)
+    expect(heading).toMatch(/word-break:\s*normal/)
+  })
+
   it('separates actor descriptions in every mounted request-flow graph', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('console-diagram-canvas')
