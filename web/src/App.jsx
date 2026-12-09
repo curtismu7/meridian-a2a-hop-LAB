@@ -323,7 +323,7 @@ export default function App() {
   return (
     <div className="app-root">
       {view === 'walkthrough' && header}
-      <a href={view === 'preparation' ? '#main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
+      <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
       <section className="banner simulation" aria-label="Mode and source"><span className={`shell-badge${mode === 'real' ? ' shell-badge--real' : ''}`} data-testid="mode-badge">{mode === 'real' ? 'Real' : 'Mock'}</span> {fillCast(info?.banner || 'Simulation: every issuer, door and tool on this page is local. Nothing leaves this machine.')}</section>
       <ReturnLink app="meridian-a2a-hop" />
       <div className="console-host" hidden={view !== 'preparation'}>

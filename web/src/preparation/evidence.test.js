@@ -43,7 +43,8 @@ describe('Console evidence projection', () => {
     expect(hops[2].kind).toBe('tool-dispatched')
     expect(hops.some((hop) => hop.kind === 'gateway-check')).toBe(false)
     const partial = evidenceForTrace({ ...data, trace: [trace[0]], hops: [{ id: 'sign-in', n: 1, status: 'completed' }, { id: 'mcp-payouts', n: 6, status: 'not-run', title: 'Payouts tool' }] }, ['s1'])
-    expect(partial.at(-1)).toMatchObject({ kind: 'tool-dispatched', verdict: 'skip', noCall: true })
+    expect(partial).toHaveLength(1)
+    expect(partial[0]).toMatchObject({ kind: 'sign-in', verdict: 'ok' })
     expect(partial.some((hop) => hop.id === 'delegation-chain')).toBe(false)
   })
 

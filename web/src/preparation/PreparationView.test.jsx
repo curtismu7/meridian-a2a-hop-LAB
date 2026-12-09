@@ -32,6 +32,7 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('evidence-starter')).toHaveTextContent('PingAir payouts specialist')
     expect(screen.getByTestId('evidence-starter')).toHaveTextContent('Privilege door')
     expect(screen.queryByTestId('starter-actor-browser')).not.toBeInTheDocument()
+    expect([...document.querySelectorAll('.ev-starter__cast > li > span:last-child')].map((item) => item.textContent)).toEqual(['Jordan Ellis', 'Northbridge Agents', 'Northbridge identity issuer', 'PingAir concierge', 'PingAir payouts specialist', 'Privilege door'])
     expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
   })
 
@@ -151,6 +152,8 @@ describe('Console first preparation', () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
+    const css = readFileSync('src/preparation/preparation.css', 'utf8')
+    expect(css).toMatch(/\.console-diagram__canvas\s*\{\s*min-height:\s*400px;\s*\}/)
     for (const step of document.querySelectorAll('.console-journey > li')) expect(step.textContent.length).toBeLessThan(125)
   })
 

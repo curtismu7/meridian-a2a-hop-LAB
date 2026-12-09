@@ -103,12 +103,8 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
       response: safeResponse(entry, source === 'recorded'), ...(stages.length ? { stages } : {}), ...(decision ? { decision } : {}),
     }
   })
-  if (ids) {
-    const done = new Set(trace.map((entry) => entry.hopId))
-    for (const hop of (Array.isArray(data?.hops) ? data.hops : [])) if (!done.has(hop.id) && Object.hasOwn(KINDS, hop.id) && hop.status === 'not-run') {
-      const { title, ...actors } = locale(data, hop.id)
-      hops.push({ n: hops.length + 1, kind: KINDS[hop.id], from: actors[0], to: actors[1], title, label: title, verdict: 'skip', note: 'This preset did not run this step.', request: {}, response: {}, source: 'not-run', mock: data?.source !== 'real', noCall: true })
-    }
-  }
+  // The Console has no alternate-route plan to count. Synthetic not-run rows
+  // made its activity, announcement and Done totals disagree; only actual
+  // journal attempts belong in this execution view.
   return hops.map((hop) => enrichHop(hop, catalog, {}, { names: ACTOR_NAMES }))
 }
