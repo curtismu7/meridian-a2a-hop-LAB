@@ -19,7 +19,7 @@ beforeEach(() => {
             : { tokens: [] }
     return { status: url === '/api/run-observability' ? 204 : 200, json: async () => body }
   }))
-  window.history.replaceState(null, '', '#step-through')
+  window.history.replaceState(null, '', '#steps')
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 

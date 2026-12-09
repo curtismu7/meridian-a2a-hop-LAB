@@ -3,6 +3,18 @@ export { evidenceForTrace } from '../../../server/src/preparationEvidence.js'
 
 const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
 
+// A preset response owns journal IDs for its execution. Restoration supplies
+// every retained ID, so keep only the last execution of each hop: its outcome
+// must not be shadowed by an older refusal in the pinned shared Console kit.
+export function reportedTraceIds(entries, ids = null) {
+  const requested = ids === null ? null : new Set(Array.isArray(ids) ? ids : [])
+  const entriesById = new Map((Array.isArray(entries) ? entries : []).map((entry) => [entry?.id, entry]))
+  const supplied = requested ? [...requested].map((id) => entriesById.get(id)).filter(Boolean) : Array.isArray(entries) ? entries : []
+  const newest = new Map()
+  supplied.forEach((entry, index) => newest.set(entry.hopId, index))
+  return supplied.filter((entry, index) => newest.get(entry.hopId) === index).map((entry) => entry.id)
+}
+
 export function presetsOf(data) {
   return (Array.isArray(data?.promptCategories) ? data.promptCategories : []).flatMap((category) =>
     (Array.isArray(category?.prompts) ? category.prompts : []).map((preset) => ({ ...preset, text: preset.intent || preset.label })).filter((preset) => typeof preset.id === 'string' && typeof preset.text === 'string'))

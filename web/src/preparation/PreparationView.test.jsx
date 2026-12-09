@@ -348,6 +348,22 @@ describe('Console first preparation', () => {
     await act(async () => { resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) }) })
   })
 
+  it.each(['completed', 'unclear'])('uses the latest door %s instead of an older refusal for summary status', async (outcome) => {
+    const door = (id, status, reason, http) => ({ id, hopId: 'mcp-payouts', status, reason, detail: { gatewayContacted: true, resultSource: 'gateway', response: { status: http }, request: { method: 'POST', tool: 'query_account_payouts' } } })
+    const data = { ...empty, promptCategories: categories, trace: [
+      door('old', 'refused', 'The earlier door refused this call.', 403),
+      door('latest', outcome, outcome === 'completed' ? 'The later door answered.' : 'The later door reply was unclear.', outcome === 'completed' ? 200 : 503),
+    ] }
+    api.consoleData.mockResolvedValue({ status: 200, body: data })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await waitFor(() => expect(screen.queryByTestId('console-refusal')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    if (outcome === 'completed') await waitFor(() => expect(screen.getByTestId('verdict-banner')).toHaveAttribute('data-verdict', 'none'))
+    else expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
+    expect(api.run).not.toHaveBeenCalled()
+    expect(api.runConsolePreset).not.toHaveBeenCalled()
+  })
+
   it('fills the composer with exact advertised prompt text on selection', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     fireEvent.change(await screen.findByTestId('prompt-suggestions'), { target: { value: 'recent-payouts' } })
