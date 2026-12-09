@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ConsoleViews, { nextConsoleStep } from '../agent-run/ConsoleViews.jsx'
 import AgentColumn from '../agent-run/AgentColumn.jsx'
 import EvidenceColumn from '../agent-run/EvidenceColumn.jsx'
@@ -97,9 +97,12 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     if (done) setTurns((items) => items.map((turn) => turn.working && turn.runKey === run.key ? { ...turn, working: false } : turn))
   }, [live.done, live.skipped, live.revealed, run.hops.length, run.key])
 
-  const suggestions = useMemo(() => ({
-    label: 'All prompts',
-    items: presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text })),
+  const picker = useMemo(() => ({
+    label: 'All prompts', fillInput: false,
+    groups: data.promptCategories.map((group) => ({
+      label: group.title,
+      items: (group.prompts || []).map((preset) => ({ id: preset.id, text: preset.text || preset.label || preset.intent, onPick: () => askPreset(preset.text || preset.label || preset.intent) })),
+    })),
   }), [data.promptCategories])
 
   function askPreset(text) {
@@ -282,7 +285,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
     status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
     turns={chatTurns} live={live} panel={signInPanel} excludeFromViewSwitcher onStartOver={startOver}
-    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, suggestions, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send', step: { disabled: !stepAvailable, title: stepAvailable ? 'Reveal the next reported hop' : 'No further reported hop to reveal', onStep: live.stepForward } }}
+    composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send', step: { disabled: !stepAvailable, title: stepAvailable ? 'Reveal the next reported hop' : 'No further reported hop to reveal', onStep: live.stepForward } }}
+    picker={picker}
   />
   const evidence = <EvidenceColumn
     hops={run.hops} shown={live.shown} started={run.hops.length > 0} selected={selected} onSelect={setSelected} onCloseDetail={() => setSelected(null)}
@@ -292,19 +296,27 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
   const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
-  // Reuse the named diagram-studio data, but only the route taxonomy the lab's
-  // evidence adapter records. A specialist or Privilege door is not an observed
-  // endpoint when its recorded request runs between PingAir concierge and MCP.
+  useLayoutEffect(() => {
+    if (active) document.getElementById('main')?.focus({ preventScroll: true })
+  }, [active])
+
+  // Reuse diagram-studio's actors and supported descriptions, but not its
+  // hand-positioned Classic coordinates or speculative routes. The kit lays out
+  // these six real endpoints and adds only edges the run actually reported.
   const graph = useMemo(() => {
     const studio = loadDiagram('mh-delegation-chain')
-    const ids = { jordan: 'browser', external: 'a2a', as: 'idp', concierge: 'agent', 'payouts-mcp': 'mcp' }
-    const nodes = studio.nodes.filter((node) => ids[node.id]).map(({ id, ...node }) => ({
-      ...node, id: ids[id], label: fillCast(node.label), sub: node.sub.map(fillCast),
+    const actors = {
+      jordan: cast.person,
+      external: cast.platform,
+      as: 'Northbridge identity issuer',
+      concierge: cast.agent,
+      'payouts-mcp': 'PingAir payouts specialist',
+      'payouts-door': 'Privilege door',
+    }
+    const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
+      ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast),
     }))
-    const edges = studio.edges.filter((edge) => ids[edge.source] && ids[edge.target]).map(({ source, target }) => ({ source: ids[source], target: ids[target] }))
-    nodes.push({ id: 'page', group: 'person', label: `${cast.personShort}’s request`, sub: ['Lists the fixed prompts', 'Never carries a token'] })
-    nodes.sort((a, b) => ['browser', 'page', 'a2a', 'agent', 'idp', 'mcp'].indexOf(a.id) - ['browser', 'page', 'a2a', 'agent', 'idp', 'mcp'].indexOf(b.id))
-    return { nodes, edges, steps: studio.steps }
+    return { nodes, edges: [], steps: studio.steps }
   }, [])
   const intro = {
     title: 'PingAir payouts concierge',

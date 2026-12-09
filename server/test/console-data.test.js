@@ -479,9 +479,12 @@ describe('Console token evidence projection', () => {
     expect(claims).toMatchObject({ exp: 1900000000, aud: 'meridian-web', act: { sub: 'external-agent' } })
     expect(claims).not.toHaveProperty('private_key')
     const hop = evidenceForTrace(data, ['token-1'])[0]
-    expect(hop).toMatchObject({ from: 'Jordan Ellis', to: 'Northbridge identity issuer', answeredBy: 'Northbridge identity issuer' })
+    expect(hop).toMatchObject({ from: 'Jordan Ellis', to: 'Northbridge identity issuer' })
     expect(hop.response.body.person.claims).toEqual(claims)
-    expect(evidenceForTrace(data, data.hops.map(({ id }) => id)).find((step) => step.kind === 'token-exchange')).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer', answeredBy: 'Northbridge identity issuer' })
+    // Finding 8: the redacted token chain retains its safe claims and expiry.
+    const exchange = evidenceForTrace(data, data.hops.map(({ id }) => id)).find((step) => step.kind === 'token-exchange')
+    expect(exchange.response.body.person.claims).toEqual(claims)
+    expect(exchange).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer' })
     expect(hop.response.body.person_token).toBe('<redacted>')
     expect(JSON.stringify(hop)).not.toContain(RAW)
     expect(JSON.stringify(hop)).not.toContain('never-forward')

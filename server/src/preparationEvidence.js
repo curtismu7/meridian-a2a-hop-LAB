@@ -6,7 +6,11 @@ import catalog from './vendor/hop-catalog.json' with { type: 'json' }
 // same pure projection without the production image needing frontend source.
 const OUTCOMES = new Set(['completed', 'refused', 'unclear', 'awaiting-input'])
 const KINDS = { 'sign-in': 'sign-in', 'external-agent': 'live-actor-token', 'third-party-exchange': 'actor-token', 'concierge-decides': 'llm-plan', 'exchange-payouts': 'token-exchange', 'mcp-payouts': 'tool-dispatched' }
-const ACTORS = { 'sign-in': ['browser', 'idp'], 'external-agent': ['a2a', 'idp'], 'third-party-exchange': ['a2a', 'idp'], 'concierge-decides': ['page', 'agent'], 'exchange-payouts': ['agent', 'idp'], 'mcp-payouts': ['agent', 'mcp'] }
+// Same domain actors as the supported Console graph. Arbitrary lane labels are
+// part of demo-hop/1; unlike the earlier routing-only projection this records
+// the actual specialist-to-door call rather than inventing a Page actor.
+const ACTORS = { 'sign-in': ['Jordan Ellis', 'Northbridge identity issuer'], 'external-agent': ['Northbridge Agents', 'Northbridge identity issuer'], 'third-party-exchange': ['Northbridge Agents', 'Northbridge identity issuer'], 'concierge-decides': ['Northbridge Agents', 'PingAir concierge'], 'exchange-payouts': ['PingAir concierge', 'Northbridge identity issuer'], 'mcp-payouts': ['PingAir payouts specialist', 'Privilege door'] }
+const ACTOR_NAMES = Object.fromEntries(Object.values(ACTORS).flat().map((name) => [name, { label: name, article: '' }]))
 const SOURCE_LABELS = { gateway: 'Privilege door', 'lab-pre-check': 'This lab, before gateway contact', 'lab-guard': 'This lab guard, before any door call', 'door-unreachable': 'No responder: the door was unreachable', 'local-backends': 'This lab local backend; no gateway call' }
 const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
 const int = (value) => Number.isInteger(value) && value >= 100 && value <= 599 ? value : null
@@ -106,5 +110,5 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
       hops.push({ n: hops.length + 1, kind: KINDS[hop.id], from: actors[0], to: actors[1], title, label: title, verdict: 'skip', note: 'This preset did not run this step.', request: {}, response: {}, source: 'not-run', mock: data?.source !== 'real', noCall: true })
     }
   }
-  return hops.map((hop) => enrichHop(hop, catalog, { agent: 'PingAir concierge', a2a: { label: 'Northbridge Agents', article: '' }, mcp: 'payouts MCP' }))
+  return hops.map((hop) => enrichHop(hop, catalog, {}, { names: ACTOR_NAMES }))
 }

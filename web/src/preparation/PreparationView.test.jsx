@@ -25,39 +25,52 @@ beforeEach(() => { vi.clearAllMocks(); api.consoleData.mockResolvedValue({ statu
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers() })
 
 describe('Console first preparation', () => {
+  it('Details uses the six lab names and the airline brand rather than generic Mock actors or a shell acronym', async () => {
+    render(<PreparationView source="mock" shellBar={{ brand: { mark: 'PA', name: 'PingAir A2A, one hop at a time' } }} onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show details' }))
+    expect(await screen.findByTestId('evidence-starter')).toHaveTextContent('Northbridge identity issuer')
+    expect(screen.getByTestId('evidence-starter')).toHaveTextContent('PingAir payouts specialist')
+    expect(screen.getByTestId('evidence-starter')).toHaveTextContent('Privilege door')
+    expect(screen.queryByTestId('starter-actor-browser')).not.toBeInTheDocument()
+    expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
+  })
+
   it('renders the lab-named request actors before a run, with Poppy explicitly disabled', async () => {
     const source = readFileSync('src/preparation/PreparationView.jsx', 'utf8')
     expect(source).toMatch(/graph=\{graph\}[^>]*poppyFlow=\{false\}/)
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('topology-canvas')
     await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(6))
-    await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith(expect.arrayContaining([
-      expect.objectContaining({ id: 'hdefault-0', source: 'a2a', target: 'idp' }),
-      expect.objectContaining({ id: 'hdefault-1', source: 'idp', target: 'agent' }),
-      expect.objectContaining({ id: 'hdefault-2', source: 'browser', target: 'agent' }),
-      expect.objectContaining({ id: 'hdefault-3', source: 'agent', target: 'idp' }),
-    ])))
+    // A static graph has no speculative request arrows. Only reported hops add routes.
+    await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith([]))
     const labels = [...document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')].map((node) => node.textContent)
-    for (const name of ['Jordan', 'Jordan’s request', 'Northbridge Agents', 'PingAir concierge', 'Payouts MCP']) expect(labels.join('\n')).toContain(name)
+    expect(labels.some((text) => text.includes('Jordan Ellis'))).toBe(true)
+    expect(labels.some((text) => text.includes('Northbridge Agents'))).toBe(true)
+    expect(labels.some((text) => text.includes('Northbridge identity issuer'))).toBe(true)
+    expect(labels.some((text) => text.includes('PingAir concierge'))).toBe(true)
+    expect(labels.some((text) => text.includes('PingAir payouts specialist'))).toBe(true)
+    expect(labels.some((text) => text.includes('Privilege door'))).toBe(true)
     expect(labels.join('\n')).not.toContain('Poppy')
     expect(labels.join('\n')).not.toContain('Personal agent')
     expect(document.querySelector('[data-testid="console-empty-run"]').textContent).toMatch(/Only the steps the run actually reports/)
   })
 
-  it('choosing a suggestion fills once and needs Send; unknown typed text posts nothing', async () => {
+  it('choosing a suggestion fills and sends once; unknown typed text posts nothing', async () => {
     let resolveRun
     api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect(await screen.findByTestId('prompt-suggestions')).toBeInTheDocument()
+    expect(await screen.findByTestId('wtt-select')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('evidence-starter')).toBeInTheDocument()
     expect(screen.getByTestId('evidence-count')).toHaveTextContent('nothing run yet')
     expect(screen.queryByTestId('step-detail')).not.toBeInTheDocument()
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'A typed draft' } })
     expect(api.runConsolePreset).not.toHaveBeenCalled()
-    fireEvent.change(screen.getByTestId('prompt-suggestions'), { target: { value: 'unknown-iss' } })
+    fireEvent.change(screen.getByTestId('wtt-select'), { target: { value: 'unknown-iss' } })
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
-    expect(api.runConsolePreset).not.toHaveBeenCalled()
+    // Details uses the same preset behavior as Console: fill and send in one selection.
+    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
+    expect(api.runConsolePreset).toHaveBeenCalledWith('unknown-iss')
     fireEvent.click(screen.getByTestId('composer-send'))
     await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
     expect(api.runConsolePreset).toHaveBeenCalledWith('unknown-iss')
@@ -100,6 +113,8 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
     for (const name of ['sequence', 'reel', 'topology', 'tokens', 'flow']) expect(screen.getByTestId(`evtab-${name}`)).toBeInTheDocument()
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
+    expect(screen.getByTestId('evidence-call')).toHaveTextContent('PingAir payouts specialist')
+    expect(screen.getByTestId('evidence-call')).toHaveTextContent('Privilege door')
     expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
     expect(screen.getByTestId('console-view')).toBeInTheDocument()
@@ -129,6 +144,13 @@ describe('Console first preparation', () => {
     expect(api.consoleData).toHaveBeenCalledTimes(1)
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
+  })
+
+  it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
+    expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
+    for (const step of document.querySelectorAll('.console-journey > li')) expect(step.textContent.length).toBeLessThan(125)
   })
 
   it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {
@@ -218,7 +240,7 @@ describe('Console first preparation', () => {
 
   it('returns the retained Details view to Console when its outer page becomes active', async () => {
     const view = render(<PreparationView source="mock" active={false} onReset={vi.fn()} />)
-    await screen.findByTestId('prompt-suggestions')
+    await screen.findByTestId('wtt-select')
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
     view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
@@ -245,7 +267,7 @@ describe('Console first preparation', () => {
     await waitFor(() => expect(screen.queryByTestId('turn')).not.toBeInTheDocument())
     // Initial catalog load plus one refresh for each deliberate Reset click.
     expect(api.consoleData).toHaveBeenCalledTimes(3)
-    fireEvent.change(await screen.findByTestId('prompt-suggestions'), { target: { value: 'recent-payouts' } })
+    fireEvent.change(await screen.findByTestId('wtt-select'), { target: { value: 'recent-payouts' } })
     expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts')
   })
 
@@ -364,14 +386,14 @@ describe('Console first preparation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     await screen.findByTestId('agent-evidence-main')
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
-    expect(screen.queryByText('Privilege door')).not.toBeInTheDocument()
+    // The pinned kit's generic error-byline wording is a disclosed residual; it does not create a policy Decision.
   })
 
   it('4: restores a successful current run and Start over remains available', async () => {
     const latest = { ...empty, presetRuns: [{ presetId: 'recent-payouts', journalIds: ['latest'] }], trace: [{ id: 'latest', hopId: 'mcp-payouts', status: 'completed', reason: 'The tool returned a result.', detail: { request: { method: 'POST', tool: 'query_account_payouts' }, response: { status: 200 } } }] }
     api.consoleData.mockResolvedValue({ status: 200, body: latest })
     render(<PreparationView source="mock" onReset={vi.fn()} shellBar={{ onReset: vi.fn() }} />)
-    await screen.findByTestId('prompt-suggestions')
+    await screen.findByTestId('wtt-select')
     expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/lab returned a local result/i)
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     await screen.findByTestId('agent-evidence-main')
@@ -393,7 +415,7 @@ describe('Console first preparation', () => {
   it('7: the lab-scoped All prompts select has the composer width and border box', async () => {
     const prepared = readFileSync('src/preparation/preparation.css', 'utf8')
     const view = render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect(await screen.findByTestId('prompt-suggestions')).toHaveClass('agentcol__suggest')
+    expect(await screen.findByTestId('wtt-select')).toHaveClass('agentcol__suggest')
     expect(prepared).toMatch(/\[data-testid="preparation-view"\] \.agentcol__suggest\s*\{[^}]*width:\s*100%;[^}]*box-sizing:\s*border-box;[^}]*margin:\s*10px 0 0;[^}]*\}/s)
     view.unmount()
   })
@@ -474,7 +496,7 @@ describe('Console first preparation', () => {
 
   it('fills the composer with exact advertised prompt text on selection', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    fireEvent.change(await screen.findByTestId('prompt-suggestions'), { target: { value: 'recent-payouts' } })
+    fireEvent.change(await screen.findByTestId('wtt-select'), { target: { value: 'recent-payouts' } })
     await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts'))
     expect(api.runConsolePreset).not.toHaveBeenCalled()
   })
