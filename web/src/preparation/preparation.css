@@ -33,17 +33,22 @@
   [data-testid="preparation-view"] .console-api-guide { grid-area: auto; }
   [data-testid="preparation-view"] .console-summary { margin: 0; }
   [data-testid="preparation-view"] .console-api-guide { margin: 0; padding: 0; border: 0; }
-  [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) { --console-workspace-height: 380px; }
-  /* The lead sentence is the kit's second explicit row, ahead of the four-step guide. */
-  [data-testid="preparation-view"] .console-intro { grid-template-areas: "intro intro" "summary summary" "journey journey" "guide guide"; grid-template-columns: minmax(0, 1fr); }
+  /* One-line guide cards retain every explanation while leaving the prompt
+     and its Send control in the initial desktop viewport. */
+  [data-testid="preparation-view"] .console-intro { grid-template-areas: "intro intro" "journey journey" "summary guide"; grid-template-columns: minmax(0, 1fr) minmax(300px, .75fr); }
+  [data-testid="preparation-view"] .console-journey li { display: block; padding-top: 6px; padding-bottom: 6px; }
+  [data-testid="preparation-view"] .console-journey strong { margin-right: 5px; }
   /* The lead is directly below the title in the kit's source order; no decorative
      legend row is needed above the diagram on this lab's compact desktop. */
   [data-testid="preparation-view"] .console-flow-legend { display: none; }
+  [data-testid="preparation-view"] .console-diagram .tp-node__name { min-height: 28px; padding: 4px 8px; font-size: 13px; line-height: 1.15; }
 }
 @media (max-width: 700px) {
   [data-testid="preparation-view"] .console-journey { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   [data-testid="preparation-view"] .console-diagram .tp-canvas[data-compact="true"] { height: auto; flex: 1; }
   [data-testid="preparation-view"] .console-grid { height: auto; grid-template-rows: none; overflow: visible; }
+  /* Keep the kit's DOM, visual, keyboard and reading order aligned. */
+  [data-testid="preparation-view"] .console-view > .console-intro { order: 0; }
   [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) > .console-chat { min-height: 0; }
   /* Kit-owned chat sizing stays intact; prompts follow the lab's graph order. */
   [data-testid="preparation-view"] .console-grid:has([data-testid="starters"]) .starters { margin: 0; padding: 0; }
@@ -54,8 +59,8 @@
   [data-testid="preparation-view"] .console-grid > .console-chat { order: 1; }
   [data-testid="preparation-view"] .console-grid > .console-trace { order: 4; }
   [data-testid="preparation-view"] .console-grid > .console-tokens { order: 5; }
-  /* The kit's existing overlay moves below the graph's second actor row on a phone. */
-  [data-testid="preparation-view"] .console-diagram .tp-reset-panel { top: auto; bottom: 10px; }
+  /* The kit's Fit View remains bottom left; Reset stays fully inside top right. */
+  [data-testid="preparation-view"] .console-diagram .tp-reset-panel { top: 10px; bottom: auto; right: 12px; left: auto; margin: 4px; transform: none; }
 }
 [data-testid="preparation-view"] .preparation-guide-toggle { width: 100%; padding: 9px 12px; text-align: left; }
 [data-testid="preparation-view"] .console-journey[hidden] { display: none; }
@@ -67,6 +72,10 @@
 [data-testid="preparation-view"] .console-intro { margin-bottom: 10px; }
 [data-testid="preparation-view"] .console-title { font-size: 26px; }
 [data-testid="preparation-view"] .console-summary { margin: 6px 0 8px; }
+[data-testid="preparation-view"] .console-diagram { border: 0; }
+[data-testid="preparation-view"] .console-diagram:has(+ .console-grid:not([data-seven-tracks])) { width: 100%; }
+[data-testid="preparation-view"] .console-diagram:has(+ .console-grid:not([data-seven-tracks])) > div { width: 100%; }
+[data-testid="preparation-view"] .console-diagram canvas { width: 100%; }
 [data-testid="preparation-view"] .console-journey { gap: 8px; }
 [data-testid="preparation-view"] .console-journey li { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; padding: 6px 8px 6px 32px; }
 [data-testid="preparation-view"] .console-journey li::before { left: 10px; top: 50%; transform: translateY(-50%); }

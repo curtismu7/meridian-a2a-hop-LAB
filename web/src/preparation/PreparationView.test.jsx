@@ -182,17 +182,21 @@ describe('Console first preparation', () => {
     expect(heading).toMatch(/word-break:\s*normal/)
   })
 
-  it('separates actor descriptions in every mounted request-flow graph', async () => {
+  it('uses distinct actor names without redundant descriptions in the request-flow graph', async () => {
+    const graph = preparationGraph()
+    expect(graph.nodes.map((node) => node.label).sort()).toEqual(['Jordan Ellis', 'PingAir concierge', 'PingAir payments specialist', 'Northbridge Agents', 'Northbridge identity issuer', 'PingAir payouts specialist', 'Privilege door'].sort())
+    expect(graph.nodes.every((node) => !node.sub)).toBe(true)
+    // The kit owns and reflows the responsive positions; no lab coordinates.
+    expect(graph.nodes.every((node) => !('x' in node) && !('y' in node))).toBe(true)
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('console-diagram-canvas')
-    expect(document.querySelector('[data-testid="console-diagram-canvas"]')).toHaveTextContent('Signs in once; Never sees a token')
-    expect(document.querySelector('[data-testid="console-diagram-canvas"]')).not.toHaveTextContent('Signs in onceNever sees a token')
+    expect(document.querySelector('[data-testid="console-diagram-canvas"]')).not.toHaveTextContent('Signs in once')
     expect(document.querySelector('.console-host[hidden] + .page #delegation-chain')).toBeNull()
   })
 
   it('keeps the introduction compact and selects the kit-supported short diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('280px')
+    await waitFor(() => expect(screen.getByTestId('console-diagram-canvas')).toHaveStyle({ height: '160px' }))
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:400|360)px;/s)
@@ -226,8 +230,50 @@ describe('Console first preparation', () => {
     expect(css).toMatch(/\.console-diagram__canvas\s*\{[^}]*display:\s*flex;/s)
     expect(css).toMatch(/\.console-diagram__canvas\s*>\s*\.tp-canvas\s*\{[^}]*flex:\s*1;/s)
     expect(css).toMatch(/\.console-journey\[hidden\]\s*\{[^}]*display:\s*none;/s)
-    expect(css).toMatch(/\.console-intro\s*\{[^}]*"intro intro" "summary summary" "journey journey" "guide guide"/s)
-    expect(css).toMatch(/\.console-diagram \.tp-reset-panel\s*\{[^}]*top:\s*auto;[^}]*bottom:\s*10px;/s)
+    expect(css).toMatch(/\.console-intro\s*\{[^}]*"intro intro" "journey journey" "summary guide"/s)
+    const reset = css.match(/\.console-diagram \.tp-reset-panel\s*\{([^}]*)\}/)?.[1] || ''
+    expect(reset).toContain('top: 10px')
+    expect(reset).toContain('right: 12px')
+    expect(reset).toContain('bottom: auto')
+    expect(reset).toContain('transform: none')
+    expect(reset).not.toMatch(/translateX\(-50%\)/)
+    expect(reset).not.toMatch(/left:\s*12px/)
+  })
+
+  it('keeps the phone diagram, Chat, keyboard and reading order aligned without portal reparenting', async () => {
+    const original = window.matchMedia
+    window.matchMedia = (query) => ({ matches: query.includes('max-width: 700'), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    api.runConsolePreset.mockResolvedValue({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
+    try {
+      render(<PreparationView source="mock" onReset={vi.fn()} />)
+      await screen.findByTestId('starters')
+      const diagram = document.querySelector('.console-diagram')
+      const grid = document.querySelector('.console-grid')
+      const main = grid.parentElement
+      const phoneStyles = () => [diagram, grid].map((node) => Number(getComputedStyle(node).order || 0))
+      const keyboardOrder = () => [...main.querySelectorAll('.console-diagram button, .console-diagram [role="separator"], .console-grid button, .console-grid input, .console-grid select')]
+        .filter((node) => getComputedStyle(node).display !== 'none' && !node.closest('[hidden]'))
+        .map((node) => node.getAttribute('aria-label') || node.textContent)
+        .filter(Boolean)
+      expect(phoneStyles()).toEqual([0, 0])
+      const diagramFirst = () => {
+        const controls = keyboardOrder()
+        const reset = controls.findIndex((label) => label.includes('Reset positions'))
+        const chat = controls.findIndex((label) => label.includes('Show my recent payouts') || label.includes('Step reveals'))
+        expect(reset).toBeGreaterThanOrEqual(0)
+        expect(chat).toBeGreaterThan(reset)
+      }
+      diagramFirst()
+      fireEvent.click(screen.getByTestId('console-prompt-recent-payouts'))
+      await screen.findByTestId('turn-answer-text')
+      expect(phoneStyles()).toEqual([0, 0])
+      diagramFirst()
+      expect(document.querySelector('.console-diagram')).toBe(diagram)
+      expect(document.querySelector('.console-grid')).toBe(grid)
+      expect(grid.parentElement).toBe(main)
+      expect(diagram.parentElement).toBe(main)
+      expect([...main.children].map((node) => node.className)).toEqual(['console-intro', 'console-diagram console-card', 'console-grid console-card'])
+    } finally { window.matchMedia = original }
   })
 
   it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {

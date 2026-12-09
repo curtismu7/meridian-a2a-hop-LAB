@@ -54,8 +54,10 @@ export function preparationGraph(hops = null) {
     payments: 'PingAir payments specialist',
     'payouts-door': 'Privilege door',
   }
-  const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
-    ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast).join('; '),
+  // Names are sufficient here; omit redundant role paragraphs from the small
+  // Console graph. The kit retains responsive layout and full run-hop titles.
+  const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, sub, ...node }) => ({
+    ...node, id: actors[id], label: actors[id], sub: '',
   }))
   const paths = [
     ['jordan', 'concierge'],
@@ -98,19 +100,25 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const live = useRevealedHops({ hops: run.hops, runKey: run.key, animate: run.key !== 'restored' })
   const stepAvailable = nextConsoleStep({ hops: run.hops, live })
 
-  useEffect(() => {
-    // ConsoleIntro owns the required guide markup. This lab-only enhancement collapses
-    // it on a phone in place, retaining the same list, call-to-action and native semantics.
-    const intro = viewRef.current?.querySelector('.console-intro')
+  useLayoutEffect(() => {
+    // ConsoleIntro owns the guide markup. Collapse that same list in place on a
+    // phone; after a resize all four explanations are still reachable.
+    const root = viewRef.current
+    const intro = root?.querySelector('.console-intro')
     const journey = intro?.querySelector('.console-journey')
-    if (!intro || !journey) return undefined
+    if (!root || !intro || !journey) return undefined
+    const sizing = root.querySelector('[aria-label="Diagram height"]')
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 700px)') : { matches: false, addEventListener() {}, removeEventListener() {} }
+    const initialHeight = sizing?.getAttribute('aria-valuenow')
+    // The kit exposes height through its native keyboard setter. Select the
+    // initial supported defaults without overriding a later visitor resize.
+    if (sizing && initialHeight !== '160') sizing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
     journey.id = 'preparation-guide'
     const toggle = document.createElement('button')
     toggle.type = 'button'
     toggle.className = 'preparation-guide-toggle'
     toggle.dataset.testid = 'preparation-guide-toggle'
     toggle.setAttribute('aria-controls', journey.id)
-    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 700px)') : { matches: false, addEventListener() {}, removeEventListener() {} }
     let expanded = false
     const update = () => {
       const collapsed = media.matches && !expanded
@@ -124,15 +132,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     media.addEventListener('change', update)
     journey.before(toggle)
     update()
-    // useDiagramHeight exposes its supported keyboard setter on the native control.
-    // Choose the compact default once; a visitor's subsequent drag/keys always win.
-    const diagram = viewRef.current?.querySelector('[aria-label="Diagram height"]')
-    let initialSize
-    if (media.matches && diagram?.getAttribute('aria-valuenow') !== '200') {
-      diagram.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
-      initialSize = window.setTimeout(() => { diagram.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) }, 0)
+    return () => {
+      toggle.removeEventListener('click', onToggle); toggle.remove(); media.removeEventListener('change', update); journey.hidden = false
     }
-    return () => { window.clearTimeout(initialSize); toggle.removeEventListener('click', onToggle); toggle.remove(); media.removeEventListener('change', update); journey.hidden = false }
   }, [source])
 
   useEffect(() => {
