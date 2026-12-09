@@ -48,6 +48,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const [history, setHistory] = useState([])
   const [run, setRun] = useState({ hops: [], key: 'empty', recording: null })
   const [selected, setSelected] = useState(null)
+  const [restoration, setRestoration] = useState(null)
   const [waiting, setWaiting] = useState(false)
   const [signBusy, setSignBusy] = useState(false)
   const [error, setError] = useState('')
@@ -70,7 +71,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   useEffect(() => {
     const token = ++generation.current
     sending.current = false
-    setData({ ...EMPTY, source }); setTurns([]); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
+    setData({ ...EMPTY, source }); setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
     restore().then(() => {}).catch(() => {})
     function restore() {
       return api.consoleData().then(({ status, body }) => {
@@ -81,14 +82,14 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         const ids = reportedTraceIds(enriched.trace)
         const hops = evidenceForTrace(enriched, ids, enriched.trace)
         setRun({ hops, key: 'restored', recording: null })
-        if (hops.length) setTurns([{ id: 'restored', you: null, who: 'Agent', text: 'Restored this run’s recorded evidence. No hop was replayed.', steps: hops, runKey: 'restored' }])
+        setRestoration(hops.length ? { runKey: 'restored', text: 'Restored run: recorded evidence is shown. No hop was replayed.' } : null)
         onEvidenceRef.current?.(enriched)
       })
     }
     return () => { generation.current += 1 }
   }, [source])
 
-  useEffect(() => { if (live.last) setSelected(live.last.n) }, [live.revealed, run.key]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const lastRun = [...live.shown].reverse().find((hop) => hop.verdict !== 'skip'); if (lastRun) setSelected(lastRun.n) }, [live.revealed, run.key]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const done = live.done || live.skipped || live.revealed >= run.hops.length
     if (done) setTurns((items) => items.map((turn) => turn.working && turn.runKey === run.key ? { ...turn, working: false } : turn))
@@ -98,6 +99,13 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     label: 'All prompts',
     items: presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text })),
   }), [data.promptCategories])
+
+  function askPreset(text) {
+    // The preset adapter owns a synchronous lock across its draft render. React
+    // state alone cannot exclude the second activation in a double click.
+    if (sending.current) return
+    void submit(text)
+  }
 
   async function submit(value = draftRef.current) {
     const said = typeof value === 'string' ? value.trim() : ''
@@ -138,7 +146,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   async function startOver() {
     const token = ++generation.current
     sending.current = false
-    setTurns([]); updateDraft(''); setHistory([]); setWaiting(false); setSignBusy(false); setError(''); setSelected(null); setCaptureBusy(false); setCaptureMessage('')
+    setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setWaiting(false); setSignBusy(false); setError(''); setSelected(null); setCaptureBusy(false); setCaptureMessage('')
     setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
     try {
       await onReset?.()
@@ -285,8 +293,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     step: (hop) => hop.note,
   }
   return <section ref={viewRef} aria-label="Payouts concierge Console" data-testid="preparation-view">
+    {restoration?.runKey === run.key && <div className="notice" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={(text) => { void submit(text) }} agent={agent}
+    <ConsoleViews labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} onFill={updateDraft} onAsk={askPreset} agent={agent}
       layoutProps={{ evidence, labId: '/meridian-a2a-hop/' }}
       details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} intro={intro} />

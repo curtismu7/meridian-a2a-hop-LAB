@@ -42,7 +42,7 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
 
   return {
     record,
-    recordStep({ source, stepId, result, overrides = {}, workspaceId = 'default', newTokens = [] }) {
+    recordStep({ source, stepId, result, overrides = {}, workspaceId = 'default', newTokens = [], startRun = false }) {
       if (result.error === 'no_flow') return null
       const key = `${source}:${workspaceId}`
       const completedSignIn = stepId === 'sign-in' && result.ok === true && (source === 'mock' ? result.status === 200 : Boolean(result.response?.access_token))
@@ -56,7 +56,12 @@ export function createRunLog({ write = (line) => process.stdout.write(`${line}\n
           ? { ...group, entries: group.entries.slice(group.entries.indexOf(good)).filter((run) => run.stepId !== 'sign-in' || run === good) }
           : { runId: `run-${++seq}`, entries: [] }
       }
-      if (completedSignIn || result.renewsChain) {
+      if (startRun && source === 'mock') {
+        // Each Console preset restores as its own execution. Keep a person
+        // credential the engine still uses, never an earlier refusal's descendants.
+        const person = group?.entries.findLast((run) => run.stepId === 'sign-in' && run.result.response?.access_token)
+        group = { runId: `run-${++seq}`, entries: person ? [person] : [] }
+      } else if (completedSignIn || result.renewsChain) {
         // A completed person sign-in starts a fresh generation. A new external generation
         // keeps only its valid person phase. Failed/waiting attempts keep actual evidence.
         const entries = completedSignIn ? [] : group?.entries.filter((run) => run.stepId === 'sign-in' && run.result.response?.access_token) ?? []

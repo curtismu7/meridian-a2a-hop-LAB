@@ -82,6 +82,26 @@ describe('Console first preparation', () => {
     await waitFor(() => expect(screen.getByTestId('console-prompt-unknown-iss')).toHaveAttribute('aria-pressed', 'true'))
   })
 
+  it('after restoring a run, a rapid double preset activation sends once without replaying evidence', async () => {
+    let resolveRun
+    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    api.runConsolePreset.mockReturnValue(new Promise((resolve) => { resolveRun = resolve }))
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    expect(await screen.findByTestId('console-prompt-recent-payouts')).toBeInTheDocument()
+    expect(await screen.findByTestId('restored-run-note')).toHaveTextContent(/Restored run.*No hop was replayed/i)
+    expect(screen.queryByTestId('turn')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('turn-said')).not.toBeInTheDocument()
+    const preset = screen.getByTestId('console-prompt-recent-payouts')
+    fireEvent.click(preset, { detail: 1 })
+    fireEvent.click(preset, { detail: 2 })
+    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
+    expect(document.querySelectorAll('.turn__said')).toHaveLength(1)
+    expect(document.querySelector('.turn__said')).toHaveTextContent('Show my recent payouts')
+    expect(api.consoleData).toHaveBeenCalledTimes(1)
+    resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
+    expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
+  })
+
   it('has the required four-step guide, illustrative API hosts, shared token viewer, and native Activity/Tokens collapse', async () => {
     api.runConsolePreset.mockResolvedValue({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     render(<PreparationView source="mock" onReset={vi.fn()} />)
@@ -281,6 +301,16 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('step-detail')).toHaveTextContent('query_account_payouts')
     expect(screen.getByTestId('agent-status')).toHaveTextContent('Done')
     expect(screen.getByRole('button', { name: /Reset the lab/ })).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('selects the last hop that actually ran in Details, not a later not-run hop', async () => {
+    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('restored-run-note')
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(await screen.findByRole('region', { name: 'Step 1 detail' })).toBeInTheDocument()
+    expect(screen.getByTestId('step-detail')).toHaveTextContent('grant_type')
+    expect(screen.getByTestId('step-detail')).not.toHaveTextContent('This preset did not run this step.')
   })
 
   it('7: the lab-scoped All prompts select has the composer width and border box', async () => {

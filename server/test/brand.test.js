@@ -12,7 +12,9 @@ const scanFiles = (directory) => readdirSync(path.join(ROOT, directory), { recur
   .filter((entry) => entry.isFile() && textExtensions.has(path.extname(entry.name)))
   .map((entry) => path.relative(ROOT, path.join(entry.parentPath, entry.name)))
 const files = [...new Set([...scanFiles('web/src'), ...scanFiles('server/src'), 'web/index.html', 'README.md', 'CLAUDE.md', 'customer.config.example.json', 'docs/talk-track.md', 'docs/shelf-entry.json', 'content-pack.json', 'package.json'])]
-  .filter((file) => !['server/src/brand', 'web/src/brand', 'web/src/agent-run/', 'web/src/evidence/', 'web/src/diagram-kit/', 'web/src/story/', 'web/src/top-menu/', 'web/src/recordings/', 'server/src/vendor/', 'server/src/story/', 'server/src/recordings/', 'server/src/mcpBackend.js', 'server/src/payoutsData.js', 'server/test/brand.test.js'].some((excluded) => file.startsWith(excluded)))
+  .filter((file) => !['server/src/brand', 'web/src/brand', 'server/src/mcpBackend.js', 'server/src/payoutsData.js', 'server/test/brand.test.js', 'web/src/story/VIDEO-ROLLOUT.md'].some((excluded) => file.startsWith(excluded)))
+// Cross-lab VIDEO-ROLLOUT.md names other repositories, not this app's airline.
+// One path-specific exemption avoids an exclusion of the entire vendored story folder.
 const shippedText = files.map((file) => readFileSync(path.join(ROOT, file), 'utf8')).join('\n')
 // Split so this test's own old-name regex does not count as shipped brand text.
 const oldBrandWord = new RegExp(`(?<![A-Za-z0-9_-])${['Mer', 'idian'].join('')}(?![A-Za-z0-9_-])`, 'g')

@@ -1,5 +1,5 @@
 /* Diagram view. Tokens only: the boxes use the shared diagram-box tokens, which are dark in both themes. */
-.diagram { margin: 12px 0; min-width: 0; }
+.diagram { margin: 12px 0; min-width: 0; container: diagram / inline-size; }
 .diagram__title { margin-bottom: 2px; }
 .diagram__toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .diagram__canvas { height: 460px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
@@ -26,6 +26,8 @@
 .react-flow__controls-button svg { fill: var(--text); }
 .react-flow__node:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-@media (max-width: 600px) {
-  .diagram__canvas { height: 360px; }
+@container diagram (max-width: 600px) {
+  .diagram__canvas { height: 1040px; }
+  .dg-node { width: 136px; box-sizing: border-box; font-size: 12px; padding: 5px 7px; }
+  .dg-node span { font-size: 11px; }
 }

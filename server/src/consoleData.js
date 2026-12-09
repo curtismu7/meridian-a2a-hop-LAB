@@ -339,7 +339,9 @@ function consoleRequest(stepId, source, result, overrides = {}) {
     : tool === 'take_guest_payment' && overrides.body?.arguments && typeof overrides.body.arguments === 'object' && !Array.isArray(overrides.body.arguments)
       ? safeArguments(overrides.body.arguments, tool)
       : safeArguments(overrides.arguments, tool)
-    return { method: 'POST', tool, arguments: args }
+    const requestedDoor = result?.request?.body?.door ?? overrides.body?.door
+    const door = result?.variant === 'wrong-door' || (source === 'real' && requestedDoor === 'meridian-payments') ? 'meridian-payments' : 'meridian-payouts'
+    return { method: 'POST', door, tool, arguments: args }
   }
   return null
 }

@@ -210,7 +210,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     return runLog.recordStep({ source, stepId: 'sign-in', result, workspaceId, newTokens: captured.filter((token) => !before.has(token)) })
   }
 
-  async function executeStep({ source, step, overrides, workspaceId, current = () => true }) {
+  async function executeStep({ source, step, overrides, workspaceId, current = () => true, startRun = false }) {
     if (!current()) return { cancelled: true }
     const before = new Set(source === 'real' ? realFlow.captured : flow.captured)
     const result = source === 'real' ? await realFlow.runStep(step, overrides) : await flow.runStep(step, overrides, { id: workspaceId })
@@ -219,7 +219,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
     // every HTTP response get the same result without this raw bearer token.
     const { sentToken, ...publicResult } = result
     const entry = step === 'sign-in' ? recordSignIn({ source, result: publicResult, workspaceId, before })
-      : runLog.recordStep({ source, stepId: step, result: publicResult, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)) })
+      : runLog.recordStep({ source, stepId: step, result: publicResult, overrides, workspaceId, newTokens: (source === 'real' ? realFlow.captured : flow.captured).filter((token) => !before.has(token)), startRun })
     for (const e of observeStep({ source, stepId: step, result, who: who() })) runLog.record(e)
     return { ...publicResult, entry }
   }
@@ -300,7 +300,7 @@ export function createApp({ runLog: injectedRunLog, runLogWrite, runObsReaders, 
         runStep: async (step, overrides) => {
           if (!current()) return { ok: false, cancelled: true }
           if (recorded) return { ok: true, status: 200, recorded: true }
-          const { entry, ...stepResult } = await executeStep({ source, step, overrides, workspaceId: req.workspaceId, current })
+          const { entry, ...stepResult } = await executeStep({ source, step, overrides, workspaceId: req.workspaceId, current, startRun: source === 'mock' && executionRuns.length === 0 })
           if (entry) executionRuns.push(entry)
           return stepResult
         },

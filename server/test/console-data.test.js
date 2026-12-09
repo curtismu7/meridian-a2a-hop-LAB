@@ -370,18 +370,36 @@ describe('Console data: current Mock run', () => {
     const captures = (await request(app).get('/api/flow/captured')).body
     const res = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
     expect(res.body.pending).toBe(false)
-    expect(res.body.data.runId).toBe(before.runId)
-    expect(res.body.data.hops.filter((hop) => hop.status === 'completed')).toHaveLength(6)
-    expect(res.body.data.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts'])
+    expect(res.body.data.runId).not.toBe(before.runId)
+    expect(res.body.data.trace.map((entry) => entry.hopId)).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+    expect(res.body.data.hops.find((hop) => hop.id === 'mcp-payouts').status).toBe('not-run')
+    expect(res.body.data.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange'])
     const afterCaptures = (await request(app).get('/api/flow/captured')).body
     expect(afterCaptures.tokens.slice(0, captures.tokens.length)).toEqual(captures.tokens)
     expect(afterCaptures.tokens.slice(captures.tokens.length).map((token) => token.label)).toEqual(['Third-party exchange: external agent -> domain token'])
-    expect(res.body.data.trace.filter((entry) => entry.hopId === 'third-party-exchange')).toHaveLength(2)
+    expect(res.body.data.trace.filter((entry) => entry.hopId === 'third-party-exchange')).toHaveLength(1)
     const tokenTraces = res.body.data.trace.filter((entry) => entry.tokens.length)
-    expect(tokenTraces.map((entry) => entry.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts', 'third-party-exchange'])
+    expect(tokenTraces.map((entry) => entry.hopId)).toEqual(['sign-in', 'third-party-exchange'])
     for (const entry of tokenTraces) expect(entry.tokens[0].id).toBe(`${entry.id}-${entry.hopId}`)
-    expect(tokenTraces[1].tokens[0].id).not.toBe(tokenTraces[3].tokens[0].id)
     expect(tokenTraces.at(-1).tokens[0]).toEqual({ ...res.body.data.tokens.find((token) => token.hopId === 'third-party-exchange'), id: tokenTraces.at(-1).tokens[0].id })
+  })
+
+  it('restores only the latest Mock preset after a refusal and a normal prompt', async () => {
+    const refused = await request(app).post('/api/console-data/run').send({ presetId: 'wrong-door' })
+    const clean = await request(app).post('/api/console-data/run').send({ presetId: 'recent-payouts' })
+    const restored = (await consoleData()).body
+    expect(restored.runId).toBe(clean.body.data.runId)
+    expect(restored.runId).not.toBe(refused.body.data.runId)
+    expect(restored.trace).toEqual(clean.body.data.trace)
+    expect(restored.trace.every((entry) => entry.hopId !== 'mcp-payouts' && entry.status !== 'refused')).toBe(true)
+    expect(restored.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange'])
+  })
+
+  it('names the wrong door in the projected experiment request', async () => {
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'wrong-door' })
+    expect(res.status).toBe(200)
+    expect(res.body.data.trace.at(-1).detail.request).toMatchObject({ method: 'POST', door: 'meridian-payments', tool: 'query_account_payouts' })
+    expect(res.body.data.trace.at(-1).detail.request.door).not.toBe('meridian-payouts')
   })
 
   it.each(['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'])('rejects %s in a non-default workspace before executing or recording a prerequisite', async (presetId) => {
@@ -413,6 +431,16 @@ describe('Console data: current Mock run', () => {
 })
 
 describe('Console data boundary cases', () => {
+  it('projects the allow-listed door of a Real refusal, without trusting arbitrary door text', () => {
+    for (const [requested, expected] of [['meridian-payments', 'meridian-payments'], ['not-a-door', 'meridian-payouts']]) {
+      const data = buildConsoleData({
+        source: 'real', workspaceId: 'default', steps: [{ id: 'mcp-payouts', n: 6, title: 'Door', actors: [] }],
+        runs: [{ id: 'real-door', source: 'real', stepId: 'mcp-payouts', overrides: { body: { door: requested } }, result: { ok: true, step: 'mcp-payouts', status: 403, response: { error: 'insufficient_scope' }, refused: { error: 'insufficient_scope' }, traceNote: 'Local claim check refused.' } }],
+      })
+      expect(data.trace[0].detail.request.door).toBe(expected)
+    }
+  })
+
   it('allow-lists returned experiment claims at the direct flow and Console evidence boundaries', async () => {
     const { noActorEvidence } = await import('../src/flow/noActor.js')
     const raw = `header.${Buffer.from(JSON.stringify({ sub: 'jordan', secret: 'must-not-cross', private_key: 'must-not-cross', act: { sub: null, jwk: 'must-not-cross' }, iss: 'https://issuer.example/private?token=must-not-cross' })).toString('base64url')}.signature`
