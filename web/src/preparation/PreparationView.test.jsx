@@ -42,8 +42,16 @@ describe('Console first preparation', () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('topology-canvas')
     await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(6))
-    // A static graph has no speculative request arrows. Only reported hops add routes.
-    await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith([]))
+    // Neutral geometry shows the topology, not completed calls. No route has a
+    // request label or completed state until a reported hop owns its evidence.
+    await waitFor(() => expect(flowEdges).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ source: 'Jordan Ellis', target: 'PingAir concierge', id: 'hdefault-0' })])))
+    expect(flowEdges.mock.lastCall[0]).toHaveLength(6)
+    for (const edge of flowEdges.mock.lastCall[0]) {
+      expect(edge.id).toMatch(/^hdefault-/)
+      expect(edge.className).toContain('tp-edge--future')
+      expect(edge.className).not.toContain('tp-edge--now')
+    }
+    expect(document.querySelector('.console-flow-legend')).not.toHaveTextContent(/[0-9]+ steps? ran/)
     const labels = [...document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')].map((node) => node.textContent)
     expect(labels.some((text) => text.includes('Jordan Ellis'))).toBe(true)
     expect(labels.some((text) => text.includes('Northbridge Agents'))).toBe(true)

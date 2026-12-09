@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ConsoleViews, { nextConsoleStep } from '../agent-run/ConsoleViews.jsx'
+import { graphWithRunHops } from '../agent-run/TopologyView.jsx'
 import AgentColumn from '../agent-run/AgentColumn.jsx'
 import EvidenceColumn from '../agent-run/EvidenceColumn.jsx'
 import useRevealedHops from '../agent-run/useRevealedHops.js'
@@ -316,7 +317,21 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
       ...node, id: actors[id], label: actors[id], sub: node.sub.map(fillCast).join('; '),
     }))
-    return { nodes, edges: [], steps: studio.steps }
+    // Neutral paths describe the lab's topology before a preset runs. The kit
+    // joins the same domain actors to actual journal hops once a run exists.
+    const paths = [
+      ['jordan', 'concierge'],
+      ['external', 'as'],
+      ['as', 'concierge'],
+      ['concierge', 'as'],
+      ['as', 'payouts-mcp'],
+      ['payouts-mcp', 'payouts-door'],
+    ]
+    const edges = paths.map(([source, target], index) => ({ id: `hdefault-${index + 1}`, source: actors[source], target: actors[target] }))
+    // Every neutral path needs a future hop so the kit renders its geometry.
+    // Joining an empty graph appends only actual run hops when a preset runs.
+    const future = edges.map((edge, index) => ({ n: `default-${index + 1}`, from: edge.source, to: edge.target, verdict: 'idle' }))
+    return graphWithRunHops({ nodes, edges, steps: studio.steps }, future)
   }, [])
   const intro = {
     title: 'PingAir payouts concierge',
