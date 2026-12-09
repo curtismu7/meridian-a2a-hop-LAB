@@ -4,6 +4,7 @@
 import { stepById } from './flow/steps.js'
 import { consolePromptCategories } from './consoleActions.js'
 import { doorReplyOutcome } from './runLog.js'
+import { allowedTokenClaim, safeClaims } from './tokenClaims.js'
 
 export const PROMPT_CATEGORIES = consolePromptCategories('mock').filter((category) => category.id === 'concierge-intents')
 
@@ -11,40 +12,8 @@ export const REFUSAL_PROMPTS = consolePromptCategories('mock')[1].prompts
 
 const JWT = /eyJ[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,8192}\.[A-Za-z0-9_-]{0,4096}/g
 const boundedText = (value, max = 500) => typeof value === 'string' ? value.replace(JWT, '<redacted-jwt>').replace(/(?:Basic|Bearer|DPoP)\s+[A-Za-z0-9._~+/=-]{1,8192}/gi, '<redacted-credential>').replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, max) : null
-const claimKey = /^(?:sub|act|aud|scope|client_id|iss|exp|iat|nbf|agent_id)$/
-
 // A typed allow-list, not a deep copy. Values and keys which happen to contain
 // credentials or secrets never get a chance to cross this token boundary.
-function claimString(value, max = 200) {
-  return typeof value === 'string' ? value.slice(0, max) : undefined
-}
-function issuerClaim(value) {
-  if (typeof value !== 'string') return undefined
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' || url.protocol === 'http:' ? `${url.origin}${url.pathname}`.slice(0, 200) : undefined
-  } catch { return undefined }
-}
-function claimValue(key, value) {
-  if (key === 'aud') {
-    const audiences = (Array.isArray(value) ? value : [value]).map((item) => claimString(item)).filter((item) => item !== undefined).slice(0, 20)
-    if (!audiences.length) return undefined
-    return Array.isArray(value) ? audiences : audiences[0]
-  }
-  if (key === 'sub' || key === 'client_id' || key === 'agent_id' || key === 'scope') return claimString(value, key === 'scope' ? 500 : 200)
-  if (key === 'iss') return issuerClaim(value)
-  if (['exp', 'iat', 'nbf'].includes(key)) return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-  if (key === 'act' && value && typeof value === 'object' && !Array.isArray(value)) {
-    const actor = {}
-    for (const name of ['sub', 'client_id']) {
-      const item = name === 'sub' && value.sub === null ? null : claimString(value[name])
-      if (item !== undefined) actor[name] = item
-    }
-    return Object.keys(actor).length ? actor : undefined
-  }
-  return undefined
-}
-
 function tokenHopId(label) {
   if (label === 'Sign in') return 'sign-in'
   if (label?.startsWith('Third-party exchange:')) return 'third-party-exchange'
@@ -52,16 +21,6 @@ function tokenHopId(label) {
   return null
 }
 
-function safeClaims(decoded) {
-  const claims = {}
-  for (const [key, value] of Object.entries(decoded ?? {}).slice(0, 20)) {
-    if (claimKey.test(key)) {
-      const safe = claimValue(key, value)
-      if (safe !== undefined) claims[key] = safe
-    }
-  }
-  return claims
-}
 
 export function consoleTokens(captured, source) {
   return (Array.isArray(captured) ? captured : []).slice(0, 20).map((token, index) => {
@@ -75,7 +34,7 @@ export function consoleTokens(captured, source) {
       redacted: true,
       raw: null,
       claims,
-      changed: (Array.isArray(token?.changed) ? token.changed : []).filter((key) => claimKey.test(key)).slice(0, 10),
+      changed: (Array.isArray(token?.changed) ? token.changed : []).filter((key) => allowedTokenClaim(key)).slice(0, 10),
     }
   })
 }

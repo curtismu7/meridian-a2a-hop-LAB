@@ -474,7 +474,7 @@ describe('Console data: current Mock run', () => {
 describe('Console token evidence projection', () => {
   it('forwards every already redacted claim, including expiry, without private claims or raw credentials', () => {
     const token = { label: 'Sign in', decoded: { iss: 'https://issuer.example', sub: 'jordan', aud: 'meridian-web', scope: 'read', act: { sub: 'external-agent' }, client_id: 'meridian-web', agent_id: 'agent-stub', exp: 1900000000, iat: 1899990000, nbf: 1899989999, private_key: 'never-forward' } }
-    const data = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }], runs: [{ id: 'token-1', source: 'mock', stepId: 'sign-in', newTokens: [token], result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } }] })
+    const data = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }, { id: 'exchange-payouts', n: 5, title: 'Exchange concierge payouts', actors: [] }], runs: [{ id: 'token-1', source: 'mock', stepId: 'sign-in', newTokens: [token], result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } }, { id: 'token-2', source: 'mock', stepId: 'exchange-payouts', newTokens: [{ ...token, label: 'Exchange: concierge -> payouts', role: 'payouts-specialist' }], result: { ok: true, step: 'exchange-payouts', status: 200, response: { access_token: RAW } } }] })
     const claims = data.trace[0].tokens[0].claims
     expect(claims).toMatchObject({ exp: 1900000000, aud: 'meridian-web', act: { sub: 'external-agent' } })
     expect(claims).not.toHaveProperty('private_key')
@@ -482,8 +482,8 @@ describe('Console token evidence projection', () => {
     expect(hop).toMatchObject({ from: 'Jordan Ellis', to: 'Northbridge identity issuer' })
     expect(hop.response.body.person.claims).toEqual(claims)
     // Finding 8: the redacted token chain retains its safe claims and expiry.
-    const exchange = evidenceForTrace(data, data.hops.map(({ id }) => id)).find((step) => step.kind === 'token-exchange')
-    expect(exchange.response.body.person.claims).toEqual(claims)
+    const exchange = evidenceForTrace(data, ['token-1', 'token-2']).find((step) => step.kind === 'token-exchange')
+    expect(exchange.response.body['payouts-specialist'].claims).toEqual(claims)
     expect(exchange).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer' })
     expect(hop.response.body.person_token).toBe('<redacted>')
     expect(JSON.stringify(hop)).not.toContain(RAW)

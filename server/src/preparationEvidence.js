@@ -1,5 +1,6 @@
 import { enrichHop } from './vendor/hopDetail.mjs'
 import catalog from './vendor/hop-catalog.json' with { type: 'json' }
+import { safeClaims } from './tokenClaims.js'
 
 // Lab-owned adapter: the redacted Console journal to the published demo-hop/1 views.
 // This module is server-owned so the recording scrubber and the web bundle use the
@@ -67,8 +68,7 @@ function safeResponse(entry, recorded = false) {
     // The shared token viewer reads a decoded `claims` object while keeping its
     // raw sibling masked; the server owns every key and value in this projection.
     // The shared walker lists decoded claims only alongside their issuer.
-    body[role] = { claims: typeof token.claims?.iss === 'string' ? { iss: text(token.claims.iss, 500) } : {} }
-    if (typeof token.claims?.sub === 'string') body[role].claims.sub = token.claims.sub.slice(0, 200)
+    body[role] = { claims: safeClaims(token.claims) }
   }
   return response
 }
