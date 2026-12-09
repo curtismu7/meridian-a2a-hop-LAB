@@ -4,16 +4,21 @@ export { evidenceForTrace }
 
 const text = (value, max = 500) => typeof value === 'string' ? value.slice(0, max) : null
 
-// A preset response owns journal IDs for its execution. Restoration supplies
-// every retained ID, so keep only the last execution of each hop: its outcome
-// must not be shadowed by an older refusal in the pinned shared Console kit.
+// The server owns execution membership. Keep its order; a restored journal may
+// contain prior runs whose IDs were not supplied for this preset execution.
 export function reportedTraceIds(entries, ids = null) {
   const requested = ids === null ? null : new Set(Array.isArray(ids) ? ids : [])
-  const entriesById = new Map((Array.isArray(entries) ? entries : []).map((entry) => [entry?.id, entry]))
-  const supplied = requested ? [...requested].map((id) => entriesById.get(id)).filter(Boolean) : Array.isArray(entries) ? entries : []
-  const newest = new Map()
-  supplied.forEach((entry, index) => newest.set(entry.hopId, index))
+  const supplied = (Array.isArray(entries) ? entries : []).filter((entry) => !requested || requested.has(entry?.id))
+  if (requested) return supplied.map((entry) => entry.id)
+  // Without retained run correlation, only the latest journal attempt for a hop
+  // describes the current shared run. Never revive an earlier refusal here.
+  const newest = new Map(supplied.map((entry, index) => [entry.hopId, index]))
   return supplied.filter((entry, index) => newest.get(entry.hopId) === index).map((entry) => entry.id)
+}
+
+export function currentTraceIds(data) {
+  const run = Array.isArray(data?.presetRuns) ? data.presetRuns.at(-1) : null
+  return reportedTraceIds(data?.trace, Array.isArray(run?.journalIds) ? run.journalIds : null)
 }
 
 export function presetsOf(data) {
@@ -33,19 +38,21 @@ export function replyForAction(result, data, recording = null, journalIds = null
   if (result.pending || result.reason === 'awaiting-sign-in') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again. I have not replayed your turn or run the remaining steps.' }
   if (result.reason === 'prerequisite-failed') return { who: 'Agent', text: 'I could not complete the request because a prerequisite failed. Its evidence shows where the chain stopped; the trace entry identifies whether it was refused or unclear.' }
   const trace = journalIds ? reportedTraceIds(data?.trace, journalIds).map((id) => data?.trace?.find((entry) => entry?.id === id)).filter(Boolean) : []
-  const last = trace[trace.length - 1]
-  if (!last) return { who: 'Agent', text: 'The request finished, but the journal supplied no matching result. I am not inventing a reply.' }
-  if (last.status === 'refused') {
-    const effect = last.detail?.request?.tool === 'take_guest_payment' ? ' No payment was taken.' : ''
-    return { who: 'Agent', outcome: 'DENY', text: `I could not complete that. ${last.reason || 'The step was refused.'}${effect}` }
+  const refused = trace.findLast((entry) => entry.status === 'refused')
+  if (refused) {
+    const effect = refused.detail?.request?.tool === 'take_guest_payment' ? ' No payment was taken.' : ''
+    return { who: 'Agent', outcome: 'DENY', text: `I could not complete that. ${refused.reason || 'The step was refused.'}${effect}` }
   }
-  if (last.status === 'unclear') return { who: 'Agent', text: `The result is unclear. ${last.reason || 'No readable tool result was returned.'}` }
-  if (last.status === 'awaiting-input') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again.' }
-  if (last.hopId === 'concierge-decides' && last.detail?.decision?.matched === false) return { who: 'Concierge', text: 'The concierge matched no specialist for this request. No specialist tool was called and no authorization permit is claimed.' }
-  if (last.hopId === 'concierge-decides') return { who: 'Concierge', text: `The concierge chose ${last.detail?.decision?.specialist || 'a specialist'} for ${last.detail?.decision?.tool || 'the selected tool'}. This is routing, not an authorization permit.` }
-  if (last.hopId === 'mcp-payouts') return { who: 'Agent', text: last.detail?.resultSource === 'local-backends' ? `The local backends returned ${last.detail?.result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : last.detail?.gatewayContacted ? 'The door returned a tool result. The evidence distinguishes its checks from the tool response.' : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
-  if (last.detail?.variantOutcome === 'accepted') return { who: 'Agent', text: text(last.reason) || 'The exchange accepted this experiment. Its returned-token evidence is below; no refusal is claimed.' }
-  return { who: 'Agent', text: `${locale(data, last.hopId).title} completed. The response and redacted token claims are in Evidence.` }
+  const last = trace.at(-1)
+  if (!last) return { who: 'Agent', text: 'The request finished, but the journal supplied no matching result. I am not inventing a reply.' }
+  const terminal = last
+  if (terminal.status === 'unclear') return { who: 'Agent', text: `The result is unclear. ${terminal.reason || 'No readable tool result was returned.'}` }
+  if (terminal.status === 'awaiting-input') return { who: 'Agent', text: 'Sign in using the form below, then send the prompt again.' }
+  if (terminal.hopId === 'concierge-decides' && terminal.detail?.decision?.matched === false) return { who: 'Concierge', text: 'The concierge matched no specialist for this request. No specialist tool was called and no authorization permit is claimed.' }
+  if (terminal.hopId === 'concierge-decides') return { who: 'Concierge', text: `The concierge chose ${terminal.detail?.decision?.specialist || 'a specialist'} for ${terminal.detail?.decision?.tool || 'the selected tool'}. This is routing, not an authorization permit.` }
+  if (terminal.hopId === 'mcp-payouts') return { who: 'Agent', text: terminal.detail?.resultSource === 'local-backends' ? `The local backends returned ${terminal.detail?.result?.rows ?? 0} result rows. Nothing was sent to the gateway.` : terminal.detail?.gatewayContacted ? 'The door returned a tool result. The evidence distinguishes its checks from the tool response.' : 'The lab returned a local result; the evidence identifies the step that supplied it.' }
+  if (terminal.detail?.variantOutcome === 'accepted') return { who: 'Agent', text: text(terminal.reason) || 'The exchange accepted this experiment. Its returned-token evidence is below; no refusal is claimed.' }
+  return { who: 'Agent', text: `${locale(data, terminal.hopId).title} completed. The response and redacted token claims are in Evidence.` }
 }
 
 // The server retains IDs, not prose. A reload restores a short verified history

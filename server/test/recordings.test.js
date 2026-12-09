@@ -15,8 +15,10 @@ describe('configured deterministic Mock twins', () => {
     const runs = await mockRuns()
     expect(runs.map((run) => run.useCase)).toEqual(['recent-payouts', 'account-balance', 'guest-payment', 'no-specialist'])
     expect(runs.every((run) => run.hops.length === 6)).toBe(true)
-    expect(runs.every((run) => run.hops.filter((hop) => hop.verdict !== 'skip').length === 4)).toBe(true)
-    expect(runs.every((run) => run.outcome === 'RESULT')).toBe(true)
+    expect(runs.filter((run) => run.useCase !== 'guest-payment').every((run) => run.hops.filter((hop) => hop.verdict !== 'skip').length === 4)).toBe(true)
+    expect(runs.find((run) => run.useCase === 'guest-payment').hops.filter((hop) => hop.verdict !== 'skip')).toHaveLength(6)
+    expect(runs.filter((run) => run.useCase !== 'guest-payment').every((run) => run.outcome === 'RESULT')).toBe(true)
+    expect(runs.find((run) => run.useCase === 'guest-payment')).toMatchObject({ outcome: 'DENY' })
   })
 
   it('applies the fixed third-party and door refusal overrides', async () => {

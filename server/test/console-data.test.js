@@ -8,6 +8,7 @@ import { buildConsoleData, consoleTokens } from '../src/consoleData.js'
 import { CONSOLE_PRESETS } from '../src/consoleActions.js'
 import { createRunLog, observeStep, observeSignIn, doorReplyOutcome } from '../src/runLog.js'
 import { mockRun } from '../src/recordingSupport.js'
+import { evidenceForTrace } from '../src/preparationEvidence.js'
 const STEP_IDS = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts', 'delegation-chain']
 const REAL_ENV = {
   MERIDIAN_PINGONE_ENV_ID: 'env-stub',
@@ -74,6 +75,18 @@ describe('Console data: no run and executable presets', () => {
     expect(refusals.every((prompt) => !prompt.run.overrides.request || prompt.run.overrides.request.headers.Authorization === '<redacted>')).toBe(true)
     expect(JSON.stringify(refusals)).not.toMatch(/\{external_subject_token\}|\{external_actor_token\}|\{basic:/)
     expect(JSON.stringify(res.body)).not.toContain(RAW)
+  })
+
+  it('offers no Mock-only third-party refusal preset in Real', () => {
+    const source = 'real'
+    const mockOnly = ['unknown-iss', 'actor-token-type-access', 'no-actor-token']
+    const data = buildConsoleData({ source, workspaceId: 'default', steps: STEP_IDS.map((id, n) => ({ id, n: n + 1, title: id, actors: [] })), runs: [] })
+    const ids = data.promptCategories.flatMap((category) => category.prompts).map((preset) => preset.id)
+    for (const id of mockOnly) {
+      expect(ids).not.toContain(id)
+      expect(CONSOLE_PRESETS.find((preset) => preset.id === id)?.modes).toEqual(['mock'])
+    }
+    expect(ids).toEqual(expect.arrayContaining(['recent-payouts', 'guest-payment', 'skip-concierge', 'other-specialist-tool', 'wrong-door']))
   })
 
   it('does not mistake an unreadable Mock held token for missing act.sub', async () => {
@@ -349,14 +362,42 @@ describe('Console data: current Mock run', () => {
     expect(data.tokens.map((token) => token.hopId)).toEqual(['sign-in', 'third-party-exchange', 'exchange-payouts'])
   })
 
+  it('retains verified preset IDs and bounded journal IDs for restoration, then clears them on Reset', async () => {
+    const executed = await request(app).post('/api/console-data/run').send({ presetId: 'guest-payment' })
+    expect(executed.status).toBe(200)
+    const restored = (await consoleData()).body
+    expect(restored.presetRuns).toEqual([{
+      presetId: 'guest-payment',
+      journalIds: executed.body.journalIds,
+    }])
+    expect(restored.presetRuns[0].journalIds.length).toBeGreaterThan(0)
+    expect(restored.presetRuns[0].journalIds.every((id) => restored.trace.some((entry) => entry.id === id))).toBe(true)
+    expect(JSON.stringify(restored.presetRuns)).not.toContain('Take a guest payment')
+    expect(JSON.stringify(restored)).not.toContain(RAW)
+    await request(app).post('/api/flow/reset')
+    expect((await consoleData()).body.presetRuns).toEqual([])
+  })
+
+  it('preserves the guest-payment intent through its refusal chain and skips no executed exchange', async () => {
+    const res = await request(app).post('/api/console-data/run').send({ presetId: 'guest-payment' })
+    expect(res.status).toBe(200)
+    expect(res.body.data.trace).toContainEqual(expect.objectContaining({ hopId: 'concierge-decides', detail: expect.objectContaining({ request: expect.objectContaining({ intent: 'Take a guest payment' }), decision: expect.objectContaining({ tool: 'take_guest_payment' }) }) }))
+    expect(res.body.data.trace.at(-1)).toMatchObject({ hopId: 'mcp-payouts', status: 'refused', detail: { request: { tool: 'take_guest_payment' }, variantOutcome: 'refused' } })
+    expect(res.body.data.trace.at(-1).reason).toMatch(/tool_not_allowed/)
+    expect(res.body.executed).not.toContain('skip')
+    expect(res.body.presetId).toBe('guest-payment')
+  })
+
   it('executes all four router presets through the fixed-ID action, without trusting caller overrides', async () => {
     for (const action of CONSOLE_PRESETS.filter((preset) => preset.category === 'concierge-intents')) {
       await request(app).post('/api/flow/reset')
       const res = await request(app).post('/api/console-data/run').send({ presetId: action.id, overrides: { intent: 'Take a guest payment' }, step: 'mcp-payouts' })
       expect(res.status).toBe(200)
-      expect(res.body.executed).toEqual(['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
-      expect(res.body.data.trace.at(-1).hopId).toBe('concierge-decides')
-      const decision = res.body.data.trace.at(-1).detail.decision
+      expect(res.body.executed).toEqual(action.id === 'guest-payment'
+        ? [...STEP_IDS.slice(0, 6)]
+        : ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'])
+      expect(res.body.data.trace.at(-1).hopId).toBe(action.id === 'guest-payment' ? 'mcp-payouts' : 'concierge-decides')
+      const decision = res.body.data.trace.find((entry) => entry.hopId === 'concierge-decides').detail.decision
       expect(decision.matched, action.id).toBe(action.id !== 'no-specialist')
       expect(decision.tool, action.id).toBe(['recent-payouts', 'account-balance'].includes(action.id) ? 'query_account_payouts' : ['guest-payment'].includes(action.id) ? 'take_guest_payment' : null)
       expect(JSON.stringify(res.body)).not.toMatch(/\{basic:|\{external_|\{person_password\}/)
@@ -427,6 +468,23 @@ describe('Console data: current Mock run', () => {
     await consoleData()
     expect((await consoleData()).body.trace).toEqual(trace)
     expect(before.body.decision).toMatchObject({ matched: true, tool: 'query_account_payouts' })
+  })
+})
+
+describe('Console token evidence projection', () => {
+  it('forwards every already redacted claim, including expiry, without private claims or raw credentials', () => {
+    const token = { label: 'Sign in', decoded: { iss: 'https://issuer.example', sub: 'jordan', aud: 'meridian-web', scope: 'read', act: { sub: 'external-agent' }, client_id: 'meridian-web', agent_id: 'agent-stub', exp: 1900000000, iat: 1899990000, nbf: 1899989999, private_key: 'never-forward' } }
+    const data = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [] }], runs: [{ id: 'token-1', source: 'mock', stepId: 'sign-in', newTokens: [token], result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } }] })
+    const claims = data.trace[0].tokens[0].claims
+    expect(claims).toMatchObject({ exp: 1900000000, aud: 'meridian-web', act: { sub: 'external-agent' } })
+    expect(claims).not.toHaveProperty('private_key')
+    const hop = evidenceForTrace(data, ['token-1'])[0]
+    expect(hop).toMatchObject({ from: 'Jordan Ellis', to: 'Northbridge identity issuer', answeredBy: 'Northbridge identity issuer' })
+    expect(hop.response.body.person.claims).toEqual(claims)
+    expect(evidenceForTrace(data, data.hops.map(({ id }) => id)).find((step) => step.kind === 'token-exchange')).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer', answeredBy: 'Northbridge identity issuer' })
+    expect(hop.response.body.person_token).toBe('<redacted>')
+    expect(JSON.stringify(hop)).not.toContain(RAW)
+    expect(JSON.stringify(hop)).not.toContain('never-forward')
   })
 })
 
@@ -1264,7 +1322,8 @@ describe('Console execution ownership', () => {
     const older = await first
     expect(newer.body.journalIds).toEqual(expect.any(Array))
     const own = (body) => body.data.trace.filter((entry) => body.journalIds.includes(entry.id))
-    expect(own(newer.body).at(-1).detail.decision.tool).toBe('take_guest_payment')
+    expect(own(newer.body).find((entry) => entry.hopId === 'concierge-decides').detail.decision.tool).toBe('take_guest_payment')
+    expect(own(newer.body).at(-1).detail.request.tool).toBe('take_guest_payment')
     expect(own(older.body).at(-1).detail.decision.tool).toBe('query_account_payouts')
     expect(newer.body.journalIds).not.toEqual(older.body.journalIds)
     expect((await request(app).post('/api/recordings/capture').send({ useCase: 'guest-payment' })).text).toContain('take_guest_payment')

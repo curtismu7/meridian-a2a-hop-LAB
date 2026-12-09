@@ -75,6 +75,11 @@ export async function runConsolePreset({ source, id, runStep, signedIn, workspac
     throw new ExperimentBoundaryError('Named Mock experiments are available only in the default workspace because their in-memory tokens are not workspace-scoped.')
   }
   const executed = []
+  // The bait preset continues through the exchange and door call with its selected
+  // tool. Ordinary concierge prompts retain their routing-only completion contract.
+  const completeIntent = preset.id === 'guest-payment'
+  const actionStep = completeIntent ? 'mcp-payouts' : preset.run.step
+  const actionOverrides = completeIntent ? doorRequest({ tool: 'take_guest_payment' }) : preset.run.overrides
   const stop = (result, step) => {
     if (result?.piFlow || result?.needsMore) return { presetId: id, pending: true, reason: 'awaiting-sign-in', step, executed }
     if (result?.ok === false || (typeof result?.status === 'number' && result.status >= 400)) return { presetId: id, pending: false, reason: 'prerequisite-failed', step, executed }
@@ -82,9 +87,9 @@ export async function runConsolePreset({ source, id, runStep, signedIn, workspac
   }
   // A direct refusal demonstration starts from a fresh chain. A preset following normal
   // Details sign-in reuses that current run; the caller still provides no credentials.
-  for (const step of prerequisites(preset.run.step)) {
+  for (const step of prerequisites(actionStep)) {
     if (step === 'sign-in' && signedIn()) continue
-    const result = await runStep(step, step === 'concierge-decides' ? { intent: 'Show my recent payouts' } : undefined)
+    const result = await runStep(step, step === 'concierge-decides' ? { intent: preset.intent || 'Show my recent payouts' } : undefined)
     executed.push(step)
     const stopped = stop(result, step)
     if (stopped) return stopped
@@ -103,8 +108,8 @@ export async function runConsolePreset({ source, id, runStep, signedIn, workspac
   }
   // Remove the ordinary prerequisite where this preset deliberately repeats a
   // hop as its named experiment. The journal retains its actual execution IDs.
-  const experiment = preset.run.step
-  const overrides = structuredClone(preset.run.overrides)
+  const experiment = actionStep
+  const overrides = structuredClone(actionOverrides)
   // These two stateful experiments are followed by their ordinary Send, which
   // consumes the untrusted pair or the held actor-less payouts token once.
   if (overrides?.refusal === 'unknown-iss' || experiment === 'mcp-payouts') delete overrides.refusal

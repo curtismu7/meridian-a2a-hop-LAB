@@ -12,7 +12,7 @@ vi.mock('@xyflow/react', async (load) => {
   return { ...actual, ReactFlow: (props) => { flowEdges(props.edges); return createElement(actual.ReactFlow, props) } }
 })
 const categories = [
-  { id: 'concierge-intents', title: 'Concierge intents', prompts: [{ id: 'recent-payouts', intent: 'Show my recent payouts', run: { step: 'concierge-decides' } }] },
+  { id: 'concierge-intents', title: 'Concierge intents', prompts: [{ id: 'recent-payouts', intent: 'Show my recent payouts', run: { step: 'concierge-decides' } }, { id: 'guest-payment', intent: 'Take a guest payment', run: { step: 'concierge-decides' } }] },
   { id: 'refusal-cases', title: 'Existing refusal cases', prompts: [{ id: 'unknown-iss', label: 'Unknown issuer', run: { step: 'third-party-exchange' } }] },
 ]
 const empty = { source: 'mock', runId: 'g1', hops: [{ id: 'delegation-chain', n: 7, title: 'Delegation chain', actors: [] }], trace: [], promptCategories: categories, tokens: [] }
@@ -83,6 +83,7 @@ describe('Console first preparation', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Category' }), { target: { value: 'Existing refusal cases' } })
     const preset = await screen.findByTestId('console-prompt-unknown-iss')
     expect(preset).toHaveAttribute('aria-pressed', 'false')
+    api.runConsolePreset.mockClear()
     fireEvent.click(preset, { detail: 1 })
     fireEvent.click(preset, { detail: 2 })
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
@@ -157,6 +158,48 @@ describe('Console first preparation', () => {
     expect(document.querySelector('.console-trace .sdp__cols')).toHaveTextContent('Request')
     expect(document.querySelector('.console-trace .sdp__cols')).toHaveTextContent('Response')
     expect(await screen.findByRole('button', { name: 'Pop out step 1' })).toBeInTheDocument()
+  })
+
+  it('guest payment shows all six reported hops and its actual payment refusal, then restores only its own run', async () => {
+    const payment = { id: 'payment', hopId: 'mcp-payouts', status: 'refused', reason: 'Tool take_guest_payment is not allowed.', detail: { request: { method: 'POST', tool: 'take_guest_payment' }, response: { status: 403 }, gatewayContacted: true, resultSource: 'gateway' } }
+    const before = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides'].map((hopId) => ({ id: `old-${hopId}`, hopId, status: 'refused', reason: 'This older run is not the result.', detail: { request: { method: 'POST' }, response: { status: 403 } } }))
+    const current = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts'].map((hopId) => ({ id: hopId, hopId, status: 'completed', detail: { request: { method: 'POST' }, response: { status: 200 } } }))
+    const trace = [...before, ...current, payment]
+    const refused = { ...completed, trace, presetRuns: [{ presetId: 'guest-payment', journalIds: [...current.map(({ id }) => id), payment.id] }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...refused, presetRuns: [] } })
+    api.runConsolePreset.mockResolvedValue({ status: 200, body: { executed: ['mcp-payouts'], journalIds: [...current.map(({ id }) => id), payment.id], data: refused } })
+    const result = await createPreparationStore().send('Take a guest payment', { data: empty })
+    api.runConsolePreset.mockClear()
+    // The action supplies exact correlation IDs, not an inference from the shared journal.
+    expect(result.hops.map((hop) => hop.traceId)).toEqual([...current.map(({ id }) => id), payment.id])
+    expect(result.hops.filter((hop) => hop.verdict !== 'skip')).toHaveLength(6)
+    expect(result.outcome).toBe('DENY')
+    expect(result.text).toMatch(/no payment was taken/i)
+    expect(result.text).not.toMatch(/older run/i)
+
+    const view = render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId('console-prompt-guest-payment'))
+    await waitFor(() => expect(document.querySelectorAll('.console-trace__list > li')).toHaveLength(6))
+    await waitFor(() => expect(screen.getByTestId('console-progress-status')).toHaveTextContent('Run stopped at step 6 of 6 · Refused'))
+    expect(await screen.findByTestId('console-refusal')).toHaveTextContent('take_guest_payment is not allowed')
+    expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/no payment was taken/i)
+    expect(document.querySelectorAll('.console-trace__list > li[data-verdict="skip"]')).toHaveLength(0)
+    expect(screen.queryByText('ALLOWED')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(await screen.findByTestId('step-detail')).toHaveTextContent('take_guest_payment')
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+    expect(api.run).not.toHaveBeenCalled()
+    // A reload is represented by a fresh mount against the server's retained turn.
+    view.unmount()
+    api.consoleData.mockResolvedValue({ status: 200, body: refused })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    const consoleView = (await screen.findAllByTestId('extra-view-switch')).find((element) => element.textContent === 'Console view')
+    fireEvent.click(consoleView)
+    expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/no payment was taken/i)
+    await waitFor(() => expect(document.querySelectorAll('.console-trace__list > li')).toHaveLength(6))
+    expect(screen.getByTestId('console-progress-status')).toHaveTextContent('Run stopped at step 6 of 6 · Refused')
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+    expect(api.run).not.toHaveBeenCalled()
   })
 
   it('shows only a reported refusal DENY, never a permit inferred from a successful route', async () => {
@@ -325,10 +368,11 @@ describe('Console first preparation', () => {
   })
 
   it('4: restores a successful current run and Start over remains available', async () => {
-    const latest = { ...empty, trace: [{ id: 'latest', hopId: 'mcp-payouts', status: 'completed', detail: { request: { method: 'POST', tool: 'query_account_payouts' }, response: { status: 200 } } }] }
+    const latest = { ...empty, presetRuns: [{ presetId: 'recent-payouts', journalIds: ['latest'] }], trace: [{ id: 'latest', hopId: 'mcp-payouts', status: 'completed', reason: 'The tool returned a result.', detail: { request: { method: 'POST', tool: 'query_account_payouts' }, response: { status: 200 } } }] }
     api.consoleData.mockResolvedValue({ status: 200, body: latest })
     render(<PreparationView source="mock" onReset={vi.fn()} shellBar={{ onReset: vi.fn() }} />)
     await screen.findByTestId('prompt-suggestions')
+    expect(await screen.findByTestId('turn-answer-text')).toHaveTextContent(/lab returned a local result/i)
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     await screen.findByTestId('agent-evidence-main')
     expect(screen.getByTestId('step-detail')).toHaveTextContent('query_account_payouts')
@@ -406,8 +450,9 @@ describe('Console first preparation', () => {
     view.rerender(<PreparationView source="mock" active onReset={vi.fn()} />)
     await screen.findByTestId('console-view')
     await waitFor(() => expect(screen.getByTestId('composer-send')).not.toBeDisabled())
+    api.runConsolePreset.mockClear()
     fireEvent.click(screen.getByTestId('composer-send'))
-    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(api.runConsolePreset).toHaveBeenCalledTimes(1))
     await act(async () => { resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) }) })
   })
 

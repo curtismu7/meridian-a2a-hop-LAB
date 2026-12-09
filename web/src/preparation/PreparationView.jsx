@@ -14,7 +14,7 @@ import { loadDiagram } from '../diagrams/index.js'
 import { ACTORS } from '../evidence/lanes.js'
 import './preparation.css'
 
-import { evidenceForTrace, recordedEvidence, replyForAction, presetsOf, reportedTraceIds } from './evidence.js'
+import { evidenceForTrace, recordedEvidence, replyForAction, presetsOf, reportedTraceIds, currentTraceIds, restoredTurns } from './evidence.js'
 
 const safeConsoleTokens = (entries) => (Array.isArray(entries) ? entries : []).map((entry) => ({ ...entry, tokens: Array.isArray(entry?.tokens) ? entry.tokens.filter((token) => token?.redacted === true && token?.raw === null).slice(0, 20) : [] }))
 
@@ -79,8 +79,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         if (generation.current !== token || status !== 200 || body?.source !== source) return
         const enriched = { ...body, trace: safeConsoleTokens(body?.trace) }
         setData(enriched)
+        setTurns(restoredTurns(enriched))
         // Existing completed evidence is restored without replaying a turn. No automatic prompt runs after mode change or load.
-        const ids = reportedTraceIds(enriched.trace)
+        const ids = currentTraceIds(enriched)
         const hops = evidenceForTrace(enriched, ids, enriched.trace)
         setRun({ hops, key: 'restored', recording: null })
         setRestoration(hops.length ? { runKey: 'restored', text: 'Restored run: recorded evidence is shown. No hop was replayed.' } : null)
@@ -200,7 +201,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       if (generation.current !== token || status !== 200 || body?.source !== source) return
       const enriched = { ...body, trace: safeConsoleTokens(body.trace) }
       setData(enriched)
-      setRun({ hops: evidenceForTrace(enriched, reportedTraceIds(enriched.trace), enriched.trace), key: `refreshed-${token}`, recording: null })
+      setRun({ hops: evidenceForTrace(enriched, currentTraceIds(enriched), enriched.trace), key: `refreshed-${token}`, recording: null })
       onEvidenceRef.current?.(enriched)
     }).catch(() => {})
     if (!viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
@@ -228,7 +229,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         const refreshed = { ...latest.body, trace: safeConsoleTokens(latest.body.trace) }
         setData(refreshed)
         onEvidenceRef.current?.(refreshed)
-        setRun({ hops: evidenceForTrace(refreshed, reportedTraceIds(refreshed.trace), refreshed.trace), key: `signed-in-${token}`, recording: null })
+        setRun({ hops: evidenceForTrace(refreshed, currentTraceIds(refreshed), refreshed.trace), key: `signed-in-${token}`, recording: null })
       }
       setWaiting(false)
       setTurns((items) => [...items, { id: `sign-in-${token}`, you: null, who: 'Agent', text: 'Sign-in completed. Send the prompt again to run its remaining steps; the original turn was not replayed.', steps: [] }])
@@ -257,7 +258,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   const pending = turns.some((turn) => turn.working)
   const finished = live.done || live.skipped || live.revealed >= run.hops.length
-  const chatTurns = turns.map((turn) => turn.runKey === run.key ? finished
+  const chatTurns = turns.map((turn) => turn.runKey === 'restored' && run.key === 'restored'
+    ? { ...turn, working: false, steps: live.shown }
+    : turn.runKey === run.key ? finished
     ? { ...turn, working: pending, steps: live.shown }
     : { ...turn, working: true, steps: live.shown, text: undefined, outcome: undefined, governance: undefined }
     : turn)
