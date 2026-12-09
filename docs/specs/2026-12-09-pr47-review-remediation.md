@@ -1,6 +1,6 @@
 # PR #47 review remediation spec
 
-**Status:** draft  **Owner:** curtismu7
+**Status:** final verification pending  **Owner:** curtismu7
 
 ## Goal
 Resolve the 13 correctness, truthfulness and Console usability findings at `2cb9344` in lab-owned integration code. Match Poppy's supported Console wiring without modifying any vendored file.

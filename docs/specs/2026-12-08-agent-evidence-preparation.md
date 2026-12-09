@@ -1,6 +1,6 @@
 # Console first, then Agent + Evidence
 
-**Status:** implementation in progress; blocked on publication of the shared Console kit  **Owner:** curtismu7  **Tier:** 2
+**Status:** historical; publication blocker superseded; PR #47 remediation verification below  **Owner:** curtismu7  **Tier:** 2
 
 ## Goal
 
@@ -15,7 +15,7 @@ Open the fixed-preset concierge on the shared **Console**. **Show details** open
 5. The retained `console-data` feed restores current/reset/sign-in evidence without executing or replaying a turn. `/api/console-data/run` accepts only a supported fixed-preset ID and returns its redacted projection; caller overrides never alter execution.
 6. The seven-step walkthrough retains editable forms, refusal chips, diagram, raw captured-token/delegation displays, Real sign-in and run observability. Merged Host-check PR #48 remains. Draft PR #49's `server/src/flow/realFlow.js` and `web/src/App.jsx` changes are excluded.
 7. Before Real sign-in the server's 202 exposes `SignInForm`. Credentials use only `/api/flow/sign-in-submit`; success refreshes evidence and asks for another Send. All Real tests use in-process stubs and make no live tenant calls.
-8. `agent-run` is byte-for-byte from AI-DEMO-Standalone commit `20dae6b7d67455fe6cbf229377ad83c54c1f1b59`, including its pins and dependencies. No vendored implementation or test is edited. **BLOCKED: kit** — this Console kit is not on AI-DEMO-Standalone `main` (#1162 closed); the lab PR remains draft until it is published through a reviewed shared PR. The PR body explicitly states that dependency.
+8. At the 2026-12-08 baseline, this required unpublished commit `20dae6b7d67455fe6cbf229377ad83c54c1f1b59`; #1162 closed without publication. That blocker is superseded: the 2026-12-09 `2cb9344` re-vendor and current remediation use published `8241392c8c0f0657167cf495f2872c9dbca4a7e9`, with no vendored implementation/test edits.
 9. Fresh tests, production build, doctor, pin/standard/security checks, isolated Docker Mock boot and e2e pass. Chromium covers Console, all five Evidence views, step detail and the walkthrough at 1600/375 in light/dark. PR #47 carries a row-by-row standard audit, verification evidence, final head and screenshot paths and remains draft/unmerged.
 
 ## Owner decisions added 2026-12-08 (merged spec #1189)
@@ -23,7 +23,7 @@ Open the fixed-preset concierge on the shared **Console**. **Show details** open
 1. **Preset auto-submit:** MET in the lab-owned adapter, including both preset controls, the shared suggestion control, a synchronous duplicate lock and a retained used-history highlight on the kit's existing buttons. The lab supplies `used` prompt data and annotation styling; a future kit `onSelect`/pressed-state API could replace the annotation, but no kit source is edited here.
 2. **Required content and panels:** title/summary/API guide, shared Request/Response sections and native collapsible Activity/Tokens panels are present. Four numbered steps are supplied by this adapter. Separate activity/token resizing is **BLOCKED: kit**; the supplied support panels expose neither resize controls nor a resize layout.
 3. **Shared token viewer:** MET without a lab implementation. `ConsoleViews` imports shared `RawToken` and `TokensView`; Details uses `TokensView`.
-4. **No dock clipping:** lab-owned `preparation.css` adds no overflow or fixed max-height. **BLOCKED: kit** until the fixed `max-height: 50dvh` rule is removed from shared `agent-run.css` and the Console `max-height: none` declaration is reconciled with the new no-fixed-max-height rule upstream, then re-vendored. Do not override or edit these files in this lab.
+4. **Dock measurements (historical):** lab-owned `preparation.css` added no overflow or fixed max-height, so the shared `max-height: 50dvh` declaration was treated as kit-owned rather than locally overridden. Current remediation no longer calls simple below-fold placement a kit blocker; see the 2026-12-09 measured browser result below.
 
 ## Unhappy paths
 
@@ -60,4 +60,16 @@ Test the opening/fill/navigation contract before changing it. Compare the requir
 - **Not met:** `check-agent-standard --enforce --root ~/Development/meridian-a2a-hop-LAB-wt --lab console-view` remains red (`24`, `25`, `26`, `27`, `28`; `29` PASS) because its catalog/consumers do not recognize the supplied unpublished kit. Flags include shared Console CSS, `views=null`, story hooks, and its ConsumerViews-only bar heuristic. **Not met:** the shared Story pin inventory rejects unpinned docs/tests included beside the pinned runtime at `20dae6b7`. **Not met:** the real forbidden-string filter flags the forbidden repository path at that commit's byte-identical `VIDEO-ROLLOUT.md` line 40 (CI: `web/src/story/VIDEO-ROLLOUT.md:40`). Do not edit those vendored files or weaken the checkers to claim conformance.
 - Auto Story remains out of scope for this two-view direction. Only stub-tested Real behavior is verified; live Real remains owner-run. The supplied Vite native-test exclusion is deliberate: `server/src/vendor/hopDetail.test.mjs` is **PARKED** pending its unavailable native `../evidence/lanes.js` dependency; Vitest cannot run that native suite.
 
-PR #47 must stay draft until the shared kit is published on AI-DEMO-Standalone `main` (#1162 closed without merging) and any remaining kit-specific filter/conformance work is resolved there.
+PR #47 remained draft on 2026-12-08 while kit publication, filter and conformance work was unresolved. That paragraph is historical, not the current kit-publication state.
+
+## Current remediation verification (2026-12-09)
+
+The current working tree addresses `2026-12-09-pr47-review-remediation.md` at baseline `2cb93443d456c7fb0ce33ebdf70e7edb7e823b34`. The root-class fix makes floating **Put back** visibly clickable; six named actors use the same supported arbitrary-lane inputs and automatic compact layout as the Poppy reference. Starter actors are rendered without speculative arrows and run-derived routes replace them after a preset.
+
+Earlier committed incremental checks passed the local gate (Air exit 3, unreachable; disclosed local Node 26.8.2 fallback), production build, doctor, canonical standalone-UI check, Story/run-observability pin checks and Gitleaks. The current final tree needs a fresh full run; no final-head test counts belong here yet. The Console pin compares against the exact local canonical Git commit and fails closed without a network.
+
+Focused production Chromium checks confirmed six named actors, desktop actor text of approximately 14px, no horizontal overflow, ordinary activity for four executed attempts, a six-attempt guest-payment refusal, one restored turn, generation-safe Reset, and zero external requests/page errors. The unchanged repository E2E passed against the disposable in-process production server (`e2e ok: PingAir A2A, one hop at a time`). Those checks are under `/private/var/folders/mr/z8wwjmr13c30csw2p9btb1q00000gp/T/opencode/meridian-pr47-console-evidence/`; they predate the final head so are not the final screenshot matrix.
+
+The long-page composer is reachable by ordinary page scroll. Lab-owned CSS uses minimum heights (`400px` desktop, `360px` compact), leaving the kit inline height authoritative. Production Chromium verified a real keyboard **End** resize from `400px` to `720px` in both themes. The remaining mobile-fit constraint is **`BLOCKED: kit`**: at 375px the pinned fit transform computed approximately **6.02px** initially and **7.70px** after preset/reload. No lab-owned adapter change can correct that without replacing or editing the kit. The Real door-5xx screen-reader wording is also **`BLOCKED: kit`**: pinned `ConsoleFlow.jsx` maps both `deny` and `error` to “Refused”, despite the trace retaining an unclear downstream result.
+
+A refused `take_guest_payment` reply explicitly says no payment was taken; Step forward only advances the retained reveal cursor and issues no new request. Static standard-24 does not recognize ConsoleViews, so its old checker result is not browser proof of failure. Real-only behavior is covered by in-process stubs only. The current final-head gate, complete 1440x900/375x812 light/dark screenshot matrix, exact-head CI and independent review are **pending**, not established by the focused historical checks above. No tenant, deployment, merge, force-push, port 7720 or vendored-file mutation was used.

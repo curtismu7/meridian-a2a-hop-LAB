@@ -484,7 +484,14 @@ describe('Console token evidence projection', () => {
     // Finding 8: the redacted token chain retains its safe claims and expiry.
     const exchange = evidenceForTrace(data, ['token-1', 'token-2']).find((step) => step.kind === 'token-exchange')
     expect(exchange.response.body['payouts-specialist'].claims).toEqual(claims)
+    expect(exchange.request.body.subject_token).toEqual({ raw: null, redacted: true, header: { typ: 'redacted-token-evidence' }, payload: claims })
     expect(exchange).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer' })
+    const thirdParty = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [], runs: [{ id: 'token-1', source: 'mock', stepId: 'sign-in', newTokens: [token], result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } }, { id: 'token-3', source: 'mock', stepId: 'third-party-exchange', newTokens: [{ ...token, label: 'Third-party exchange: external agent -> domain token' }], result: { ok: true, step: 'third-party-exchange', status: 200, response: { access_token: RAW } } }] })
+    const actorExchange = evidenceForTrace(thirdParty, ['token-1', 'token-3']).find((step) => step.kind === 'actor-token')
+    expect(actorExchange.request.body).toMatchObject({ subject_token: { raw: null, redacted: true, payload: claims }, actor_token: { raw: null, redacted: true, payload: claims } })
+    expect(JSON.stringify(actorExchange)).not.toContain('subject_token_redacted')
+    const later = { ...thirdParty, trace: [...thirdParty.trace, { ...thirdParty.trace[0], id: 'later-sign-in', tokens: [{ ...token, claims: { ...claims, sub: 'later-person' } }] }] }
+    expect(evidenceForTrace(later, ['token-1', 'token-3', 'later-sign-in']).find((step) => step.kind === 'actor-token').request.body.subject_token.payload.sub).toBe('jordan')
     expect(hop.response.body.person_token).toBe('<redacted>')
     expect(JSON.stringify(hop)).not.toContain(RAW)
     expect(JSON.stringify(hop)).not.toContain('never-forward')

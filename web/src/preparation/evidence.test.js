@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { evidenceForTrace, replyForAction, redactedTokens } from './evidence.js'
+import { tokensOf } from '../agent-run/tokenChain.js'
+import { evidenceForTrace, replyForAction, redactedTokens, reportedTraceIds } from './evidence.js'
 
 const categories = [{ prompts: [{ id: 'recent-payouts', intent: 'Show my recent payouts', run: { step: 'concierge-decides' } }] }]
 const trace = [
@@ -60,6 +61,32 @@ describe('Console evidence projection', () => {
     expect(cards.text).toContain('jordan')
     expect(cards.text).toContain('agent')
     expect(JSON.stringify(cards)).not.toContain('access_token')
+  })
+
+  it('shows one decoded card for each redacted third-party request token', () => {
+    const claims = { iss: 'https://issuer.example/', sub: 'jordan', aud: 'meridian-concierge', exp: 1900000000, act: { sub: 'northbridge-runner-01' } }
+    const person = { role: 'person', source: 'mock', redacted: true, raw: null, claims: { ...claims, aud: 'meridian-web', client_id: 'meridian-web', scope: 'payouts.read', act: undefined } }
+    const actor = { role: 'external-agent-domain', source: 'mock', redacted: true, raw: null, claims }
+    const entries = [
+      { id: 'sign-in', hopId: 'sign-in', status: 'completed', detail: { request: { grant_type: 'password' }, response: { status: 200 } }, tokens: [person] },
+      { id: 'exchange', hopId: 'third-party-exchange', status: 'completed', detail: { request: { grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: '<redacted>', actor_token: '<redacted>' }, response: { status: 200 } }, tokens: [actor] },
+    ]
+    const data = { source: 'mock', trace: entries, steps: [] }
+    const hops = evidenceForTrace(data, reportedTraceIds(entries))
+    for (const entry of hops.filter((hop) => hop.kind === 'actor-token')) {
+      expect(entry.request.body.subject_token.payload).toEqual(person.claims)
+      expect(entry.request.body.actor_token.payload).toEqual(claims)
+    }
+    const tokens = tokensOf(hops)
+    expect(tokens).toHaveLength(2)
+    expect(tokens.every((token) => token.payload && token.raw === null && !token.masked && !token.unreadable)).toBe(true)
+    expect(JSON.stringify(tokens)).not.toContain('subject_token_redacted')
+    const newerPerson = { ...person, claims: { ...person.claims, sub: 'newer-person' } }
+    const laterSignIn = { ...entries[0], id: 'later-sign-in', tokens: [newerPerson] }
+    const laterHops = evidenceForTrace({ ...data, trace: [...entries, laterSignIn] }, ['sign-in', 'exchange', 'later-sign-in'])
+    const laterActor = laterHops.find((hop) => hop.kind === 'actor-token')
+    expect(laterActor.request.body.subject_token.payload.sub).toBe('jordan')
+    expect(laterSignIn.tokens).toEqual([newerPerson])
   })
 
   it('reports results without claiming an authorization permit', () => {
