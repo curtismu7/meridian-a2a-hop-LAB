@@ -248,6 +248,8 @@ describe('Console first preparation', () => {
     expect(screen.queryByText('ALLOWED')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('step-detail')).toHaveTextContent('take_guest_payment')
+    expect(screen.getByLabelText('Evidence', { exact: true })).toHaveTextContent('6 of 6 hops')
+    expect(screen.getByTestId('sequence-svg')).toHaveAttribute('aria-label', 'Sequence diagram, 6 steps, step 6 selected')
     expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
     expect(api.run).not.toHaveBeenCalled()
     // A reload is represented by a fresh mount against the server's retained turn.
