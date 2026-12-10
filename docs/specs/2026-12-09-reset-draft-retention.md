@@ -6,8 +6,8 @@
 Typing a new prompt after activating Reset must survive that asynchronous Reset in Console and Details. Already submitted conversation and evidence still clear on success and remain intact on failure.
 
 ## Acceptance criteria (each one a runnable check)
-1. A native header Reset click with an outstanding server Reset followed by typing a draft leaves that draft mounted across Console → Details; exactly one server Reset runs.
-2. Temporarily restoring the merged production implementation makes that focused regression fail; restoring the candidate makes it pass.
+1. A native header Reset click or direct shared Start-over event with an outstanding server Reset followed by typing a draft leaves that draft mounted across Console → Details, including the subsequent catalog read; exactly one server Reset runs per activation.
+2. Temporarily restoring the merged production implementation makes the focused regression fail; restoring the candidate makes it pass. Separate direct shared-event regressions must fail without the completion guard and pass with it, including a superseded Reset resolving after a later Reset.
 3. An ordinary successful Reset clears the previous draft, evidence, conversation, UI errors and `piFlow`, resets Classic and returns `scrollY=0`.
 4. Desktop and phone, light and dark, preserve the required six actors, legibility, reachable composer, API guidance and no horizontal overflow through the deployed proxy.
 5. Complete and refused Console runs, seven-hop Classic, raw educational tokens, observability and restored-run no-replay remain correct.

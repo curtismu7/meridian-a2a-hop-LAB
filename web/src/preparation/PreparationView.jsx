@@ -150,6 +150,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const resetEvent = useRef(-1)
 
   function startOver() {
+    const resetDraftEvent = draftEvent.current
     // Canonical TopMenu invokes onReset and the AgentColumn event bridge in the
     // same click task. Coalesce only those synchronous calls; a later task is a
     // fresh activation, even if a previous asynchronous reset failed.
@@ -158,7 +159,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       // callback. Cancel the duplicate, leaving completion to the header path.
       return false
     }
-    const operation = startOverOnce()
+    const operation = startOverOnce().then((result) => result && draftEvent.current === resetDraftEvent)
     resetEvent.current = operation
     queueMicrotask(() => { resetEvent.current = -1 })
     return operation
@@ -180,11 +181,13 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     sending.current = false; setSignBusy(false); setCaptureBusy(false); setCaptureMessage('')
     try {
       await onReset?.()
-      if (generation.current !== token) return
+      // A later Reset owns completion. The shared composer preserves its draft
+      // only for an explicit false, not for a superseded callback's undefined.
+      if (generation.current !== token) return false
       setTurns([]); setRestoration(null)
       // Typing while Reset waits for the server is a new draft, not the draft
       // to clear at activation. Do not overwrite a later edit on completion.
-      if (draftEvent.current === resetDraftEvent) updateDraft('')
+      if (draftEvent.current === resetDraftEvent) { draftRef.current = ''; setDraft('') }
       setHistory([]); setError(''); onResetErrorRef.current?.(''); setSelected(null)
       setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
       setWaiting(false)
