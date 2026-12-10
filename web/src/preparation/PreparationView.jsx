@@ -63,11 +63,12 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const onResetErrorRef = useRef(onResetError)
   onResetErrorRef.current = onResetError
   const draftRef = useRef(draft)
+  const draftEvent = useRef(0)
   const sequence = useRef(0)
   const sending = useRef(false)
   dataRef.current = data
   draftRef.current = draft
-  const updateDraft = (value) => { draftRef.current = value; setDraft(value) }
+  const updateDraft = (value) => { draftEvent.current += 1; draftRef.current = value; setDraft(value) }
   const live = useRevealedHops({ hops: run.hops, runKey: run.key, animate: run.key !== 'restored' })
   const stepAvailable = nextConsoleStep({ hops: run.hops, live })
 
@@ -148,20 +149,25 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
 
   const resetEvent = useRef(-1)
 
-  async function startOver() {
+  function startOver() {
+    const resetDraftEvent = draftEvent.current
     // Canonical TopMenu invokes onReset and the AgentColumn event bridge in the
     // same click task. Coalesce only those synchronous calls; a later task is a
     // fresh activation, even if a previous asynchronous reset failed.
-    if (resetEvent.current === -1) {
-      const operation = startOverOnce()
-      resetEvent.current = operation
-      queueMicrotask(() => { resetEvent.current = -1 })
+    if (resetEvent.current !== -1) {
+      // AgentColumn also clears its controlled composer after awaiting its
+      // callback. Cancel the duplicate, leaving completion to the header path.
+      return false
     }
-    return resetEvent.current
+    const operation = startOverOnce().then((result) => result && draftEvent.current === resetDraftEvent)
+    resetEvent.current = operation
+    queueMicrotask(() => { resetEvent.current = -1 })
+    return operation
   }
 
   async function startOverOnce() {
     const token = ++generation.current
+    const resetDraftEvent = draftEvent.current
     // Reset returns the same mounted Console to its first viewport. The shorter
     // graph must not reveal an arbitrary middle scroll offset from the old run.
     viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
@@ -175,8 +181,14 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     sending.current = false; setSignBusy(false); setCaptureBusy(false); setCaptureMessage('')
     try {
       await onReset?.()
-      if (generation.current !== token) return
-      setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setError(''); onResetErrorRef.current?.(''); setSelected(null)
+      // A later Reset owns completion. The shared composer preserves its draft
+      // only for an explicit false, not for a superseded callback's undefined.
+      if (generation.current !== token) return false
+      setTurns([]); setRestoration(null)
+      // Typing while Reset waits for the server is a new draft, not the draft
+      // to clear at activation. Do not overwrite a later edit on completion.
+      if (draftEvent.current === resetDraftEvent) { draftRef.current = ''; setDraft('') }
+      setHistory([]); setError(''); onResetErrorRef.current?.(''); setSelected(null)
       setData({ ...EMPTY, source }); setRun({ hops: [], key: `reset-${token}`, recording: null })
       setWaiting(false)
       onEvidenceRef.current?.({ ...EMPTY, source })

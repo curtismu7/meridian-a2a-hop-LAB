@@ -27,7 +27,7 @@ const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 beforeEach(() => {
   window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers(); globalThis.IS_REACT_ACT_ENVIRONMENT = true })
 
 describe('Console first preparation', () => {
   it('Details uses the six lab names and the airline brand rather than generic Mock actors or a shell acronym', async () => {
@@ -388,6 +388,66 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
   })
 
+  it('keeps a draft typed while the shared Reset is settling across Details', async () => {
+    const resetRef = { current: null }
+    let finishReset
+    const onReset = vi.fn(() => new Promise((resolve) => { finishReset = resolve }))
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+      await view.findByTestId('wtt-select')
+      expect(onReset).not.toHaveBeenCalled()
+      document.querySelector('.shell-bar [data-testid="reset"]').click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const input = document.querySelector('[data-testid="composer-input"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft retained across Details')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      finishReset()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
+      screen.getByRole('button', { name: 'Show details' }).click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+      expect(screen.getByTestId('composer-input')).toHaveValue('Draft retained across Details')
+      expect(onReset).toHaveBeenCalledTimes(1)
+    } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = true }
+  })
+
+  it('keeps a draft when the shared Start over bridge finishes after the catalog read', async () => {
+    const resetRef = { current: null }
+    let finishReset
+    let finishCatalog
+    let catalogCalls = 0
+    const onReset = vi.fn(() => new Promise((resolve) => { finishReset = resolve }))
+    api.consoleData.mockImplementation(() => {
+      catalogCalls += 1
+      if (catalogCalls === 1) return Promise.resolve({ status: 200, body: empty })
+      return new Promise((resolve) => { finishCatalog = () => resolve({ status: 200, body: empty }) })
+    })
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+      await view.findByTestId('wtt-select')
+      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const input = document.querySelector('[data-testid="composer-input"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft typed during Reset')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      finishReset()
+      await waitFor(() => expect(api.consoleData).toHaveBeenCalledTimes(2))
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft typed during catalog')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      finishCatalog()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(onReset).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed during catalog')
+      screen.getByRole('button', { name: 'Show details' }).click()
+      expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+      expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed during catalog')
+    } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = true }
+  })
+
   it('Start over returns the mounted Console to its first viewport', async () => {
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     const onReset = vi.fn().mockResolvedValue(undefined)
@@ -398,6 +458,46 @@ describe('Console first preparation', () => {
     expect(scroll).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
     expect(await screen.findByTestId('console-view')).toBeInTheDocument()
     expect(screen.getByTestId('composer-input')).toHaveValue('')
+  })
+
+  it('preserves a draft when an earlier direct Reset finishes after a later Reset', async () => {
+    const resetRef = { current: null }
+    let finishFirst
+    let finishSecond
+    const onReset = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve }))
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+      await view.findByTestId('wtt-select')
+      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
+      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
+      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
+      const input = document.querySelector('[data-testid="composer-input"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft typed after the later Reset')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      finishSecond()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      finishFirst()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed after the later Reset')
+      expect(screen.getByTestId('console-empty-run')).toBeInTheDocument()
+    } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = true }
+  })
+
+  it('direct shared Start over clears an unchanged draft without a header Reset', async () => {
+    const resetRef = { current: null }
+    const onReset = vi.fn().mockResolvedValue(undefined)
+    render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    fireEvent.change(await screen.findByTestId('composer-input'), { target: { value: 'Old draft to clear' } })
+    fireEvent(window, new CustomEvent('lab:top-menu-reset'))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue(''))
+    await waitFor(() => expect(screen.getByTestId('start-over-announce')).toHaveTextContent(/^Started over\.?$/))
+    expect(api.consoleData).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('console-empty-run')).toBeInTheDocument()
   })
 
   it('Real sign-in uses the existing form, refreshes, and never replays the turn', async () => {
