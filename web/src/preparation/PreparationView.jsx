@@ -170,7 +170,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     const resetDraftEvent = draftEvent.current
     // Reset returns the same mounted Console to its first viewport. The shorter
     // graph must not reveal an arbitrary middle scroll offset from the old run.
-    viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
+    ;(viewRef.current?.querySelector('main') || viewRef.current)?.focus({ preventScroll: true })
     window.scrollTo({ top: 0, behavior: 'instant' })
     // Invalidate late replies now, but do not claim a reset before the shared
     // server operation succeeds. Console, Details and Classic clear together.
@@ -331,8 +331,28 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
   const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
   useLayoutEffect(() => {
-    if (active) viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
+    if (active) (viewRef.current?.querySelector('main') || viewRef.current)?.focus({ preventScroll: true })
   }, [active])
+  useLayoutEffect(() => {
+    const section = viewRef.current
+    const frame = section?.querySelector('[data-ca-view]')
+    if (!section || !frame) return
+    // Keep one landmark while the vendored Console owns its own <main>.
+    const syncMain = () => {
+      const details = frame.dataset.caView === 'details'
+      if (details) {
+        section.setAttribute('role', 'main')
+        section.setAttribute('aria-label', 'Agent and evidence')
+      } else {
+        section.removeAttribute('role')
+        section.setAttribute('aria-label', 'Payouts concierge Console')
+      }
+    }
+    syncMain()
+    const observer = new MutationObserver(syncMain)
+    observer.observe(frame, { attributes: true, attributeFilter: ['data-ca-view'] })
+    return () => observer.disconnect()
+  }, [])
 
   // Reuse diagram-studio's actors and supported descriptions, but not its
   // hand-positioned Classic coordinates or speculative routes. The kit lays out
@@ -368,14 +388,14 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     ],
     step: (hop) => hop.note,
   }
-  return <section ref={viewRef} id="preparation-main" aria-label="Payouts concierge Console" data-testid="preparation-view">
+  return <section ref={viewRef} id="preparation-main" tabIndex={-1} aria-label="Payouts concierge Console" data-testid="preparation-view">
     {restoration?.runKey === run.key && <div className="notice restored-run-note" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
     <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
       // App's shellBar.onReset delegates to generation-guarded startOver through
     // resetRef; the layout therefore receives no second direct event bridge.
     layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}
-      details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
+      details={(slot) => <div className="ca-page" data-testid="agent-evidence-main">{slot}</div>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} graph={graph} intro={intro} poppyFlow={false} />
   </section>
 }

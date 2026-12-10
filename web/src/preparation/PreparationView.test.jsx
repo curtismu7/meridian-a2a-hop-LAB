@@ -41,6 +41,17 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
   })
 
+  it('retains one named main in standalone Details and on returning to Console', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show details' }))
+    expect(await screen.findByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByTestId('preparation-view')).toHaveAttribute('tabindex', '-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    await waitFor(() => expect(screen.getByRole('main')).toBe(screen.getByTestId('console-view')))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+  })
+
   it('keeps Console usable while the catalog has not loaded', async () => {
     api.consoleData.mockResolvedValue({ status: 200, body: { source: 'mock', hops: [], trace: [] } })
     render(<PreparationView source="mock" onReset={vi.fn()} />)
@@ -122,6 +133,7 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(screen.getByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
     expect(screen.getByTestId('agent-column')).toBe(agentNode)
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
