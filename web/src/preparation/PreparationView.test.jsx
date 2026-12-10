@@ -25,7 +25,8 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
 beforeEach(() => {
-  window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  // Reduced motion fills a picked preset immediately; retain the existing send, draft and outcome assertions.
+  window.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers(); globalThis.IS_REACT_ACT_ENVIRONMENT = true })
 
