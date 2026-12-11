@@ -210,16 +210,22 @@ export default function App() {
     setError(null)
     setResetError(null)
     const generation = ++evidenceGenerationRef.current
-    const reset = await api.reset()
-    if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
-    if (generation !== evidenceGenerationRef.current) return
-    consoleEvidenceRef.current = null
-    setState({})
-    setTokens([])
-    setCurrent('sign-in')
-    setPiFlow(null)
-    setSignDialog(true)
-    setError(null)
+    try {
+      const reset = await api.reset()
+      if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
+      if (generation !== evidenceGenerationRef.current) return false
+      consoleEvidenceRef.current = null
+      setState({})
+      setTokens([])
+      setCurrent('sign-in')
+      setPiFlow(null)
+      setSignDialog(true)
+      setError(null)
+      return true
+    } catch (error) {
+      if (generation === evidenceGenerationRef.current) setResetError(error.message)
+      return false
+    }
   }
 
   const mode = info?.mode || 'mock'
@@ -325,6 +331,8 @@ export default function App() {
     })
   }
 
+  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
+  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
   // The shared Console owns the same controlled header in Console and Details.
   const menu = useMemo(() => ({
     mode: { value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null },
@@ -334,14 +342,13 @@ export default function App() {
     present: { active: presenter, onToggle: togglePresenter },
     help: { href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' },
     version: LAB_VERSION,
-    // shellBar.onReset is the one Start over entry point in the Console spec.
-    // Preparation does not also subscribe its agent to lab:top-menu-reset.
-    onReset: () => preparationReset.current ? preparationReset.current() : startOver(),
+    // Every visible header uses the mounted Console's current coordinated Reset.
+    // Only before its first publication does the host perform a direct Reset.
+    // StartOver owns the complete deny/clear transaction; no companion event.
+    onReset: () => consoleHeader.extra?.onReset ? consoleHeader.extra.onReset() : startOver(),
     shelf: true,
     extra: { node: <><VerifyMark id="meridian-a2a-hop" /><ReturnLink app="meridian-a2a-hop" variant="header" /></>, sheet: <ReturnLink app="meridian-a2a-hop" variant="header" /> },
-  }), [mode, info, theme, talkOpen, fontStep, presenter])
-  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
-  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
+  }), [mode, info, theme, talkOpen, fontStep, presenter, consoleHeader.extra])
   const barProps = {
     ...menu,
     brand: { mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, href: '#', logo: { src: './branding/ping-identity.svg', alt: `${AIRLINE.name} · A2A, one hop at a time; Ping Identity`, width: 138, height: 24 } },
@@ -350,6 +357,9 @@ export default function App() {
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
     } },
   }
+  // The visible external header must use the same coordinated Reset bridge as
+  // Console's own shell (draft, held-call denial, then the generation-guarded
+  // host reset), rather than starting a second host-only Reset operation.
   const consoleMenu = { ...menu, extra: { node: <>{menu.extra.node}{consoleHeader.extra?.node}</>, sheet: <>{menu.extra.sheet}{consoleHeader.extra?.sheet}</> } }
   const header = <ShellBar {...barProps} />
 
@@ -359,11 +369,11 @@ export default function App() {
           a visible row above the application header. */}
       <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
       {view === 'walkthrough' ? header : <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />}
-      {(error || resetError) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
+      {(error || (resetError && view === 'walkthrough')) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
       <ReturnLink app="meridian-a2a-hop" />
       {view === 'walkthrough' && piFlow && !state['sign-in']?.response?.access_token && !signDialog && <div className="preparation-sign-in notice" data-tone="warn" role="status" data-testid="walkthrough-sign-in-notice"><p className="notice__body">Sign-in is required to continue this request.</p><button type="button" className="btn" onClick={() => setSignDialog(true)}>Continue sign-in</button></div>}
       <div className={`console-host console-host--${consoleHeader.view}`} hidden={view !== 'preparation'}>
-      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={(message) => setResetError(view === 'walkthrough' ? message : null)}
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={setResetError}
         shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
       </div>
       {view === 'preparation' && <ModeBanner source={mode} banner={info?.banner ? fillCast(info.banner) : undefined} />}

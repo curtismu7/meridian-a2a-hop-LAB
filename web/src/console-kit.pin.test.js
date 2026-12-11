@@ -4,11 +4,11 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = '5b7d2ae3cb32c802a5646761ca7d4e3ce020dd98'
+const COMMIT = 'c48e81c8dc4f5065f584a4e74dc32a6141c9ac95'
 const WORK = path.resolve(process.cwd(), '..')
 // Required both locally and in CI: never assume a particular sibling directory.
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
-const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit 5b7d2ae3cb32c802a5646761ca7d4e3ce020dd98 (CI checks out the pinned commit).'
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit c48e81c8dc4f5065f584a4e74dc32a6141c9ac95 (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
@@ -34,14 +34,13 @@ describe('Console shared-kit vendor pin', () => {
     }
   })
 
-  it('keeps genuinely unadapted Console sources identical to the pinned canonical commit', { timeout: 30000 }, () => {
-    // ConsoleViews.jsx, its test and useConsoleWidths.js carry intentional
-    // PingAir contracts. Their manifest pins and local behaviour tests cover
-    // them; claiming those copies match the canonical commit would be false.
-    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'console.css']) {
+  it('keeps the Console sources and test identical to the pinned canonical commit', { timeout: 30000 }, () => {
+    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'TopologyView.jsx', 'useConsoleWidths.js']) {
       const vendored = readFileSync(path.join(WORK, 'web/src/agent-run', name))
       expect(vendored.equals(canonical(name)), `${name} differs from ${COMMIT}`).toBe(true)
     }
+    const manifest = readFileSync(path.join(WORK, 'web/src/agent-run/agent-run.sha256'), 'utf8')
+    expect(manifest).toBe(canonical('agent-run.sha256').toString('utf8'))
   })
 
   it('keeps the canonical prompt contract in its vendored documentation', () => {

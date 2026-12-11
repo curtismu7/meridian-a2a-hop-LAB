@@ -154,23 +154,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }
 
   // The shared composer.step reveals an existing hop via live.stepForward().
-
-  const resetEvent = useRef(-1)
-
+  // The mounted AgentColumn owns callback/event delivery and operation identity.
+  // The host starts the requested generation without a second lifecycle guard.
   function startOver() {
-    const resetDraftEvent = draftEvent.current
-    // Canonical TopMenu invokes onReset and the AgentColumn event bridge in the
-    // same click task. Coalesce only those synchronous calls; a later task is a
-    // fresh activation, even if a previous asynchronous reset failed.
-    if (resetEvent.current !== -1) {
-      // AgentColumn also clears its controlled composer after awaiting its
-      // callback. Cancel the duplicate, leaving completion to the header path.
-      return false
-    }
-    const operation = startOverOnce().then((result) => result && draftEvent.current === resetDraftEvent)
-    resetEvent.current = operation
-    queueMicrotask(() => { resetEvent.current = -1 })
-    return operation
+    return startOverOnce()
   }
 
   async function startOverOnce() {
@@ -178,7 +165,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     const resetDraftEvent = draftEvent.current
     // Reset returns the same mounted Console to its first viewport. The shorter
     // graph must not reveal an arbitrary middle scroll offset from the old run.
-    viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
+    ;(viewRef.current?.querySelector('main') || viewRef.current)?.focus({ preventScroll: true })
     window.scrollTo({ top: 0, behavior: 'instant' })
     // Invalidate late replies now, but do not claim a reset before the shared
     // server operation succeeds. Console, Details and Classic clear together.
@@ -188,7 +175,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     setTurns((items) => wasWaiting ? items.map((turn) => turn.working ? { ...turn, working: false } : turn) : items)
     sending.current = false; setSignBusy(false); setCaptureBusy(false); setCaptureMessage('')
     try {
-      await onReset?.()
+      const reset = await onReset?.()
+      // The host reports HTTP failures explicitly; a false result preserves
+      // every mounted view just like its rejected legacy callback did.
+      if (reset === false) throw new Error('reset unavailable')
       // A later Reset owns completion. The shared composer preserves its draft
       // only for an explicit false, not for a superseded callback's undefined.
       if (generation.current !== token) return false
@@ -356,8 +346,28 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   // One mounted AgentColumn owner and the kit's native prompt/reveal contracts.
   const prompts = presetsOf(data).map((preset) => ({ id: preset.id, text: preset.text, used: history.includes(preset.text), category: data.promptCategories.find((category) => category.prompts?.some((item) => item.id === preset.id))?.title }))
   useLayoutEffect(() => {
-    if (active) viewRef.current?.querySelector('main')?.focus({ preventScroll: true })
+    if (active) (viewRef.current?.querySelector('main') || viewRef.current)?.focus({ preventScroll: true })
   }, [active])
+  useLayoutEffect(() => {
+    const section = viewRef.current
+    const frame = section?.querySelector('[data-ca-view]')
+    if (!section || !frame) return
+    // Keep one landmark while the vendored Console owns its own <main>.
+    const syncMain = () => {
+      const details = frame.dataset.caView === 'details'
+      if (details) {
+        section.setAttribute('role', 'main')
+        section.setAttribute('aria-label', 'Agent and evidence')
+      } else {
+        section.removeAttribute('role')
+        section.setAttribute('aria-label', 'Payouts concierge Console')
+      }
+    }
+    syncMain()
+    const observer = new MutationObserver(syncMain)
+    observer.observe(frame, { attributes: true, attributeFilter: ['data-ca-view'] })
+    return () => observer.disconnect()
+  }, [])
 
   // Reuse diagram-studio's supplied actors, geometry and descriptions. The server
   // names the same roles in its evidence; keep those joined hops, without adding
@@ -393,15 +403,16 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     ],
     step: (hop) => hop.note,
   }
-  return <section ref={viewRef} id="preparation-main" aria-label="Payouts concierge Console" data-testid="preparation-view">
+  const consoleShellBar = { ...shellBar, resetStartOver: true }
+  return <section ref={viewRef} id="preparation-main" tabIndex={-1} aria-label="Payouts concierge Console" data-testid="preparation-view">
     {signInPanel}
     {restoration?.runKey === run.key && <div className="notice restored-run-note" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
-      // App's shellBar.onReset delegates to generation-guarded startOver through
-    // resetRef; the layout therefore receives no second direct event bridge.
+    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={consoleShellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
+      // The shell and layout share the same generation-guarded callback; Console
+      // invokes it through the mounted AgentColumn's complete Reset transaction.
     layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}
-      details={(slot) => <main className="ca-page" aria-label="Agent and evidence" data-testid="agent-evidence-main">{slot}</main>}
+      details={(slot) => <div className="ca-page" data-testid="agent-evidence-main">{slot}</div>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} graph={graph} intro={intro} poppyFlow={false} />
   </section>
 }

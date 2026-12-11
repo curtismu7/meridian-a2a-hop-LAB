@@ -35,6 +35,65 @@ beforeEach(() => {
 })
 
 describe('App', () => {
+  it('exposes one main landmark in Console, Details and Classic without remounting the Console', async () => {
+    render(<App />)
+    const input = await screen.findByTestId('composer-input')
+    fireEvent.change(input, { target: { value: 'Keep this draft across view changes' } })
+
+    for (const view of ['console', 'details', 'console']) {
+      expect(screen.getAllByRole('main')).toHaveLength(1)
+      expect(document.querySelector('#preparation-main')).toBe(screen.getByTestId('preparation-view'))
+      if (view === 'details') {
+        expect(screen.getByRole('main')).toHaveAttribute('aria-label', 'Agent and evidence')
+        expect(screen.getByTestId('agent-evidence-main')).not.toHaveAttribute('role', 'main')
+        expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#preparation-main')
+      } else {
+        expect(screen.getByRole('main')).toBe(screen.getByTestId('console-view'))
+        expect(document.querySelector('#preparation-main')).not.toHaveAttribute('role')
+        expect(screen.getByTestId('console-view')).toHaveAttribute('id', 'main')
+      }
+      if (view === 'console') {
+        fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+        await screen.findByRole('main', { name: 'Agent and evidence' })
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+        await waitFor(() => expect(screen.getByTestId('preparation-view')).not.toHaveAttribute('role'))
+      }
+    }
+    expect(screen.getByTestId('composer-input')).toHaveValue('Keep this draft across view changes')
+
+    await activeClick('nav-steps')
+    expect(await screen.findByTestId('send-sign-in')).toBeInTheDocument()
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByRole('main')).toHaveAttribute('id', 'walkthrough-main')
+    expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#walkthrough-main')
+
+    await activeClick('nav-agent')
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    expect(await screen.findByTestId('console-view')).toBeVisible()
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+  })
+
+  it('keeps both skip-link targets focusable in Console, Details and Classic', async () => {
+    render(<App />)
+    expect(await screen.findByTestId('console-view')).toBeInTheDocument()
+    for (const view of ['console', 'details']) {
+      const target = screen.getByTestId('preparation-view')
+      expect(target).toHaveAttribute('id', 'preparation-main')
+      expect(target).toHaveAttribute('tabindex', '-1')
+      target.focus()
+      expect(target).toHaveFocus()
+      fireEvent.click(screen.getByRole('link', { name: 'Skip to content' }))
+      expect(target).toHaveFocus()
+      if (view === 'console') fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    }
+    await activeClick('nav-steps')
+    expect(await screen.findByTestId('send-sign-in')).toBeInTheDocument()
+    const target = document.querySelector('#walkthrough-main')
+    target.focus()
+    expect(target).toHaveFocus()
+  })
+
   it('opens the shared Console and keeps Step through one click away', async () => {
     const { container } = render(<App />)
     expect(active().getByTestId('nav-agent')).toHaveTextContent('Console')
@@ -59,10 +118,9 @@ describe('App', () => {
     expect(screen.getByTestId('console-view')).not.toBeVisible()
     expect([...document.querySelectorAll('main')].filter((element) => !element.closest('[hidden]'))).toHaveLength(1)
     expect(document.querySelector('main.page')).toHaveAttribute('id', 'walkthrough-main')
-    expect(document.querySelector('main.page').closest('[hidden]')).toBeNull()
-    expect(document.querySelector('main.page')).toHaveAttribute('id', 'walkthrough-main')
-    expect(document.querySelectorAll('main[id=main]')).toHaveLength(1)
-    expect(document.querySelectorAll('main')).toHaveLength(2)
+    expect(document.querySelector('main.page')).toHaveAttribute('tabindex', '-1')
+    expect(document.querySelector('main.page')).not.toHaveAttribute('hidden')
+    expect(screen.getAllByRole('main')).toHaveLength(1)
     expect(document.querySelector('[data-testid=preparation-view] > .ca-view > main')).toHaveAttribute('id', 'main')
     expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#walkthrough-main')
     expect(active().getByTestId('shell-brand')).not.toHaveTextContent('wpt')
@@ -519,23 +577,24 @@ describe('App', () => {
     expect(screen.queryByTestId('turn')).not.toBeInTheDocument()
   })
 
-  it('does not let an older overlapping Reset clear newer Step-through state', async () => {
+  it('keeps the shared Step through Reset single-flight until its engine request settles', async () => {
     const resets = []
     api.reset.mockImplementation(() => new Promise((resolve) => resets.push(resolve)))
-    api.run.mockResolvedValue({ status: 200, body: { ok: true, status: 200, response: { access_token: 'educational-token' } } })
     render(<App />)
     activeClick('nav-steps')
     await screen.findByTestId('send-sign-in')
     activeClick('reset')
     await waitFor(() => expect(api.reset).toHaveBeenCalledOnce())
-    await act(async () => { await Promise.resolve() })
+    activeClick('reset')
+    // A single terminal Console-owned operation also protects Classic. Do not
+    // restart its server Reset per button activation.
+    expect(api.reset).toHaveBeenCalledOnce()
+    await act(async () => { resets[0]({ status: 200, body: { ok: true } }); await Promise.resolve() })
     activeClick('reset')
     await waitFor(() => expect(api.reset).toHaveBeenCalledTimes(2))
     await act(async () => { resets[1]({ status: 200, body: { ok: true } }); await Promise.resolve() })
     fireEvent.click(screen.getByTestId('send-sign-in'))
     await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done'))
-    await act(async () => { resets[0]({ status: 200, body: { ok: true } }); await Promise.resolve() })
-    expect(screen.getByRole('button', { name: /Sign in/ })).toHaveClass('done')
   })
 
   it('invalidates a late Classic hop response after the shared Reset', async () => {

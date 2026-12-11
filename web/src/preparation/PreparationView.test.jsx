@@ -25,8 +25,8 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
 beforeEach(() => {
-  // Keep functional preset tests independent of the kit's deliberate visible typing animation.
-  window.matchMedia = (query) => ({ matches: /reduced-motion/.test(query), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  // Reduced motion fills a picked preset immediately; retain the existing send, draft and outcome assertions.
+  window.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en'
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
 })
@@ -42,6 +42,17 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('starter-actor-browser')).not.toBeInTheDocument()
     expect([...document.querySelectorAll('.ev-starter__cast > li > span:last-child')].map((item) => item.textContent)).toEqual(['Jordan Ellis', 'Northbridge Agents', 'Northbridge identity issuer', 'PingAir concierge', 'PingAir payouts specialist', 'Privilege door'])
     expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
+  })
+
+  it('retains one named main in standalone Details and on returning to Console', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show details' }))
+    expect(await screen.findByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByTestId('preparation-view')).toHaveAttribute('tabindex', '-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    await waitFor(() => expect(screen.getByRole('main')).toBe(screen.getByTestId('console-view')))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
   })
 
   it('keeps Console usable while the catalog has not loaded', async () => {
@@ -144,6 +155,7 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(screen.getByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
     expect(screen.getByTestId('agent-column')).toBe(agentNode)
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
@@ -188,7 +200,12 @@ describe('Console first preparation', () => {
 
   it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.getPropertyValue('--console-diagram-height')).toBe('240px')
+    // The supplied desktop graph has two authored rows (y=40 and y=330).
+    // Canonical measures their 96px non-heading actor height plus 36px padding
+    // (330 + 96 + 36) rather than imposing the former 420px graph-height cap.
+    // The shared hook's initial desktop fallback is 240px before measurement.
+    await waitFor(() => expect(screen.getByTestId('console-diagram-canvas')).toHaveStyle({ height: '462px' }))
+    expect(Number(screen.getByRole('separator', { name: 'Diagram height' }).getAttribute('aria-valuenow'))).toBe(462)
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:360|400)px/)
@@ -206,7 +223,7 @@ describe('Console first preparation', () => {
     await screen.findByTestId('console-view')
     const css = readFileSync('src/agent-run/console.css', 'utf8')
     const stacked = css.match(/@media \(max-width: 1100px\) \{([\s\S]*)/)[1]
-    expect(stacked).toMatch(/\.console-grid > \.console-chat\s*\{[^}]*height:\s*160px;[^}]*min-height:\s*160px;/)
+    expect(stacked).toMatch(/\.console-grid:not\(\[data-seven-tracks\]\) > \.console-collapsible:not\(\[data-collapsed="true"\]\)\s*\{[^}]*height:\s*var\(--console-panel-height,\s*600px\);/)
     expect(css).toMatch(/\.console-view \[data-flow="console"\] \.agentcol__head \{ display: none; \}/)
     expect(screen.getByTestId('agent-head')).toBeVisible()
   })
@@ -483,31 +500,25 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('composer-input')).toHaveValue('')
   })
 
-  it('preserves a draft when an earlier direct Reset finishes after a later Reset', async () => {
+  it('keeps each terminal coordinated Reset single-flight and releases it before a later Reset', async () => {
+    const resets = []
+    const onReset = vi.fn(() => new Promise((resolve) => { resets.push(resolve) }))
     const resetRef = { current: null }
-    let finishFirst
-    let finishSecond
-    const onReset = vi.fn()
-      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
-      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve }))
-    globalThis.IS_REACT_ACT_ENVIRONMENT = false
-    try {
-      const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
-      await view.findByTestId('wtt-select')
-      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
-      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
-      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
-      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
-      const input = document.querySelector('[data-testid="composer-input"]')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft typed after the later Reset')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      finishSecond()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      finishFirst()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed after the later Reset')
-      expect(screen.getByTestId('console-empty-run')).toBeInTheDocument()
-    } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = true }
+    const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    await view.findByTestId('wtt-select')
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    // Canonical owns the complete terminal operation: an overlapping activation
+    // cannot submit a duplicate request to the engine.
+    expect(onReset).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'Draft typed during Reset' } })
+    resets[0]()
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed during Reset'))
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
+    resets[1]()
+    await waitFor(() => expect(screen.getByTestId('console-empty-run')).toBeInTheDocument())
   })
 
   it('direct shared Start over clears an unchanged draft without a header Reset', async () => {
