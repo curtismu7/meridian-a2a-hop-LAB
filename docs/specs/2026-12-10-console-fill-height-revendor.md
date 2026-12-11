@@ -4,7 +4,7 @@
 
 ## Goal
 
-On the merged-parent H1 draft branch, re-vendor the complete shared `agent-run` package from AI-DEMO-Standalone `origin/main` at `5fc6d17444205edaf69f609e9e881749410cfc31` (including #1247), updating only its generated manifest and lab-owned pin documentation/checks as a separate commit.
+On the merged-parent H1 draft branch, re-vendor the complete shared `agent-run` package from AI-DEMO-Standalone `origin/main` at `c48e81c8dc4f5065f584a4e74dc32a6141c9ac95` (including #1247), updating only its generated manifest and lab-owned pin documentation/checks as a separate commit.
 
 ## Acceptance criteria
 

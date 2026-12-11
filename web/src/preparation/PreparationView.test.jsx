@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import PreparationView, { createPreparationStore } from './PreparationView.jsx'
@@ -27,7 +27,9 @@ const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 beforeEach(() => {
   // Reduced motion fills a picked preset immediately; retain the existing send, draft and outcome assertions.
   window.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
-  vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
+  vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en'
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+})
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers(); globalThis.IS_REACT_ACT_ENVIRONMENT = true })
 
 describe('Console first preparation', () => {
@@ -67,6 +69,12 @@ describe('Console first preparation', () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
     await screen.findByTestId('topology-canvas')
     await waitFor(() => expect(document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')).toHaveLength(6))
+    // Preserve diagram-studio's supplied positions and protocol actors. Stripping
+    // these made the run append duplicate neutral actors and reflow the graph.
+    expect(source).not.toMatch(/map\(\(\{ id, x, y, \.\.\.node \}\)/)
+    expect(source).toContain("'payouts-mcp'")
+    expect(source).toContain("external: cast.platform")
+    expect(source).toContain("'payouts-door'")
     // A static graph has no speculative request arrows. Only reported hops add routes.
     await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith([]))
     const labels = [...document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')].map((node) => node.textContent)
@@ -79,6 +87,19 @@ describe('Console first preparation', () => {
     expect(labels.join('\n')).not.toContain('Poppy')
     expect(labels.join('\n')).not.toContain('Personal agent')
     expect(document.querySelector('[data-testid="console-empty-run"]').textContent).toMatch(/Only the steps the run actually reports/)
+  })
+
+  it('joins the six-hop journal to the supplied actors without duplicate or neutral cards', async () => {
+    const entries = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts'].map((hopId, index) => ({ id: `hop-${index}`, hopId, status: 'completed', detail: {} }))
+    const hops = ['sign-in', 'external-agent', 'third-party-exchange', 'concierge-decides', 'exchange-payouts', 'mcp-payouts'].map((id, n) => ({ id, n: n + 1, title: `Lab hop ${n + 1}` }))
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, hops, trace: entries, tokens: [] } })
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    await screen.findByTestId('topology-canvas')
+    await waitFor(() => expect(flowEdges).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: 'h6' })])))
+    const nodes = [...document.querySelectorAll('[data-testid="topology-canvas"] [data-testid^="tp-node-"]')]
+    expect(nodes).toHaveLength(6)
+    expect(nodes.map((node) => node.getAttribute('data-testid').replace('tp-node-', ''))).toEqual(['jordan', 'external', 'as', 'concierge', 'payouts-door', 'payouts-mcp'])
+    expect(nodes.map((node) => node.getAttribute('data-lane'))).toEqual(['browser', 'agent', 'idp', 'a2a', 'privilege', 'mcp'])
   })
 
   it('choosing a suggestion fills and sends once; unknown typed text posts nothing', async () => {
@@ -179,7 +200,12 @@ describe('Console first preparation', () => {
 
   it('keeps the introduction compact and never reserves a phone-sized diagram on desktop', async () => {
     render(<PreparationView source="mock" onReset={vi.fn()} />)
-    expect((await screen.findByTestId('console-diagram-canvas')).style.height).toBe('240px')
+    // The supplied desktop graph has two authored rows (y=40 and y=330).
+    // Canonical measures their 96px non-heading actor height plus 36px padding
+    // (330 + 96 + 36) rather than imposing the former 420px graph-height cap.
+    // The shared hook's initial desktop fallback is 240px before measurement.
+    await waitFor(() => expect(screen.getByTestId('console-diagram-canvas')).toHaveStyle({ height: '462px' }))
+    expect(Number(screen.getByRole('separator', { name: 'Diagram height' }).getAttribute('aria-valuenow'))).toBe(462)
     expect(document.querySelector('.console-summary').textContent.length).toBeLessThan(151)
     const css = readFileSync('src/preparation/preparation.css', 'utf8')
     expect(css).not.toMatch(/\.console-diagram__canvas\s*\{[^}]*min-height:\s*(?:360|400)px/)
@@ -197,7 +223,7 @@ describe('Console first preparation', () => {
     await screen.findByTestId('console-view')
     const css = readFileSync('src/agent-run/console.css', 'utf8')
     const stacked = css.match(/@media \(max-width: 1100px\) \{([\s\S]*)/)[1]
-    expect(stacked).toMatch(/\.console-grid > \.console-chat\s*\{[^}]*height:\s*160px;[^}]*min-height:\s*160px;/)
+    expect(stacked).toMatch(/\.console-grid:not\(\[data-seven-tracks\]\) > \.console-collapsible:not\(\[data-collapsed="true"\]\)\s*\{[^}]*height:\s*var\(--console-panel-height,\s*600px\);/)
     expect(css).toMatch(/\.console-view \[data-flow="console"\] \.agentcol__head \{ display: none; \}/)
     expect(screen.getByTestId('agent-head')).toBeVisible()
   })
@@ -345,7 +371,7 @@ describe('Console first preparation', () => {
 
   it('retains an unfinished Real sign-in when Reset fails', async () => {
     const resetRef = { current: null }
-    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops] }
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
     api.consoleData.mockResolvedValueOnce({ status: 200, body: waiting }).mockResolvedValue({ status: 200, body: { ...completed, source: 'real' } })
     api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
     api.signInSubmit.mockResolvedValue({ status: 200, body: { ok: true, response: { access_token: 'stub-only' } } })
@@ -378,6 +404,7 @@ describe('Console first preparation', () => {
     onReset.mockClear()
     resolveRun({ status: 200, body: runBody({ executed: ['s1'], data: completed }) })
     await waitFor(() => expect(screen.queryByTestId('turn')).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: 'Welcome to Ping Air Agent, how can I help?' })).toBeInTheDocument()
     // Initial catalog load plus one refresh for each deliberate Reset click.
     expect(api.consoleData).toHaveBeenCalledTimes(3)
     fireEvent.change(await screen.findByTestId('wtt-select'), { target: { value: 'recent-payouts' } })
@@ -473,31 +500,25 @@ describe('Console first preparation', () => {
     expect(screen.getByTestId('composer-input')).toHaveValue('')
   })
 
-  it('preserves a draft when an earlier direct Reset finishes after a later Reset', async () => {
+  it('keeps each terminal coordinated Reset single-flight and releases it before a later Reset', async () => {
+    const resets = []
+    const onReset = vi.fn(() => new Promise((resolve) => { resets.push(resolve) }))
     const resetRef = { current: null }
-    let finishFirst
-    let finishSecond
-    const onReset = vi.fn()
-      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
-      .mockImplementationOnce(() => new Promise((resolve) => { finishSecond = resolve }))
-    globalThis.IS_REACT_ACT_ENVIRONMENT = false
-    try {
-      const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
-      await view.findByTestId('wtt-select')
-      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
-      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
-      window.dispatchEvent(new CustomEvent('lab:top-menu-reset'))
-      await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
-      const input = document.querySelector('[data-testid="composer-input"]')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Draft typed after the later Reset')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      finishSecond()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      finishFirst()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed after the later Reset')
-      expect(screen.getByTestId('console-empty-run')).toBeInTheDocument()
-    } finally { globalThis.IS_REACT_ACT_ENVIRONMENT = true }
+    const view = render(<PreparationView source="mock" onReset={onReset} resetRef={resetRef} shellBar={resetShell(resetRef)} />)
+    await view.findByTestId('wtt-select')
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    // Canonical owns the complete terminal operation: an overlapping activation
+    // cannot submit a duplicate request to the engine.
+    expect(onReset).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'Draft typed during Reset' } })
+    resets[0]()
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toHaveValue('Draft typed during Reset'))
+    fireEvent.click(screen.getByRole('button', { name: /Reset the lab/ }))
+    await waitFor(() => expect(onReset).toHaveBeenCalledTimes(2))
+    resets[1]()
+    await waitFor(() => expect(screen.getByTestId('console-empty-run')).toBeInTheDocument())
   })
 
   it('direct shared Start over clears an unchanged draft without a header Reset', async () => {
@@ -514,7 +535,7 @@ describe('Console first preparation', () => {
   })
 
   it('Real sign-in uses the existing form, refreshes, and never replays the turn', async () => {
-    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops] }
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
     api.consoleData.mockResolvedValue({ status: 200, body: waiting })
     api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
     api.signInSubmit.mockResolvedValue({ status: 200, body: { ok: true, response: { access_token: 'captured-only-server-side' } } })
@@ -535,6 +556,97 @@ describe('Console first preparation', () => {
     expect(api.consoleData).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId('composer-input')).toHaveValue('Show my recent payouts')
     expect(onEvidence).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'real', tokens: [completedToken] }))
+  })
+
+  it('restores pending sign-in without reopening its modal on the hidden Console route', async () => {
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    const page = render(<PreparationView active={false} source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    page.rerender(<PreparationView active source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Continue sign-in' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    expect(api.runConsolePreset).not.toHaveBeenCalled()
+  })
+
+  it('opens pi.flow in a modal, resumes after cancellation without another preset, and closes on success', async () => {
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
+    api.signInSubmit.mockResolvedValue({ status: 200, body: { ok: true, response: { access_token: 'captured-only-server-side' } } })
+    api.consoleData.mockResolvedValueOnce({ status: 200, body: waiting }).mockResolvedValue({ status: 200, body: { ...completed, source: 'real' } })
+    render(<PreparationView source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId('console-prompt-recent-payouts'))
+    const modal = await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    expect(modal).toHaveAttribute('aria-modal', 'true')
+    expect(screen.queryByTestId('agent-panel-slot')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('agent-column')).queryByTestId('preparation-sign-in')).not.toBeInTheDocument()
+    expect(screen.getByTestId('preparation-sign-in').parentElement).toBe(screen.getByTestId('preparation-view'))
+    expect(screen.getByRole('button', { name: 'Pop out to a new window' })).toBeInTheDocument()
+    fireEvent.click(within(modal).getByRole('button', { name: 'Cancel sign-in' }))
+    expect(screen.queryByTestId('sign-in-form')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('agent-column')).queryByRole('button', { name: 'Continue sign-in' })).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('preparation-view')).getByRole('button', { name: 'Continue sign-in' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+    expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument()
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'stub-password' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Sign in$/ }))
+    await waitFor(() => expect(screen.queryByTestId('sign-in-form')).not.toBeInTheDocument())
+    expect(api.signInSubmit).toHaveBeenCalledWith({ username: 'jordan@example.test', password: 'stub-password' })
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+  })
+
+  it('resumes one pending pi.flow modal across Console and Details', async () => {
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
+    render(<PreparationView source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId('console-prompt-recent-payouts'))
+    await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+  })
+
+  it('departure closes sign-in and its native popup without replaying the turn', async () => {
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
+    const document = window.document.implementation.createHTMLDocument('')
+    Object.defineProperty(document, 'defaultView', { value: window })
+    const popup = { document, closed: false, addEventListener: vi.fn(), removeEventListener: vi.fn(), focus: vi.fn(), close: vi.fn(() => { popup.closed = true }) }
+    vi.spyOn(window, 'open').mockReturnValue(popup)
+    const page = render(<PreparationView active source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId('console-prompt-recent-payouts'))
+    await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    fireEvent.click(screen.getByRole('button', { name: 'Pop out to a new window' }))
+    expect(window.document.querySelector('[data-testid="fd-placeholder"]')).toBeInTheDocument()
+    await waitFor(() => expect(document.querySelector('[data-testid="sign-in-form"]')).not.toBeNull())
+    page.rerender(<PreparationView active={false} source="real" demoUser="jordan@example.test" onReset={vi.fn()} />)
+    await waitFor(() => expect(popup.close).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('fd-placeholder')).not.toBeInTheDocument()
+    expect(api.runConsolePreset).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the pi.flow modal after a mode switch', async () => {
+    const waiting = { ...empty, source: 'real', hops: [{ id: 'sign-in', n: 1, status: 'awaiting-input', title: 'Sign in', actors: [] }, ...empty.hops], trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    api.runConsolePreset.mockResolvedValue({ status: 202, body: { pending: true, reason: 'awaiting-sign-in', data: waiting } })
+    const page = render(<PreparationView source="real" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId('console-prompt-recent-payouts'))
+    await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    page.rerender(<PreparationView source="mock" onReset={vi.fn()} />)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Continue sign-in' })).not.toBeInTheDocument()
   })
 
   it('exposes recording export only after a completed Real run, and no raw token reaches it', async () => {

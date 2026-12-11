@@ -49,7 +49,7 @@ export default function AgentRunLayout({ agent, evidence, folded, onFold, onAnsw
   const p = placement;
   const sized = hasEvidence && p.effW != null;
   // ConsumerViews ports the same mounted layout into both its three skins and Console's two destinations.
-  const detailsView = view !== "console";
+  const detailsView = !["console", "site", "full"].includes(view);
   const placed = { ...p, detailsView, view };
   return (
     <AgentFold.Provider value={value}>

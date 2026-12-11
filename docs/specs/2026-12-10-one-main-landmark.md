@@ -15,7 +15,7 @@ Remove the sign-in page's second lab-owned main landmark while preserving the Co
 
 ## Subsequent kit pin
 
-The owner-authorized fill-height follow-up is a separate commit after the H1 fix. Its complete `agent-run` sources, tests, assets and generated manifest are vendored byte for byte from AI-DEMO-Standalone `5fc6d17444205edaf69f609e9e881749410cfc31` (current `origin/main`, including #1247). `web/src/console-kit.pin.test.js` and CI use this same immutable revision. Criteria 1 and 4 and the protected-kit sentence describe the original H1-only diff; they do not permit editing this subsequent copy.
+The owner-authorized fill-height follow-up is a separate commit after the H1 fix. Its complete `agent-run` sources, tests, assets and generated manifest are vendored byte for byte from AI-DEMO-Standalone `c48e81c8dc4f5065f584a4e74dc32a6141c9ac95` (current `origin/main`, including #1247). `web/src/console-kit.pin.test.js` and CI use this same immutable revision. Criteria 1 and 4 and the protected-kit sentence describe the original H1-only diff; they do not permit editing this subsequent copy.
 
 ## Unhappy paths
 - Switching Console -> Details -> Classic -> Console must not leave a hidden or duplicate exposed landmark.

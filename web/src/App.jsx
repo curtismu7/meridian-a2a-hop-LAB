@@ -17,6 +17,7 @@ import { AIRLINE } from './brand/airlineBrand.js'
 // vertical to preselect, so nothing else changes.
 import ReturnLink from "./return-link/ReturnLink.jsx";
 import TalkTrackDialog from "./talk-track/TalkTrackDialog.jsx";
+import FloatingDialog from './floating-dialog/FloatingDialog.jsx'
 import PreparationView from './preparation/PreparationView.jsx'
 import talkMd from "../../docs/talk-track.md?raw";
 
@@ -82,6 +83,7 @@ export default function App() {
   const [error, setError] = useState(null)
   const [resetError, setResetError] = useState(null)
   const [piFlow, setPiFlow] = useState(null) // real-mode native flow state for the credential form
+  const [signDialog, setSignDialog] = useState(false)
   const [obs, setObs] = useState(null) // the run observability record for the current mode (null = no run yet)
   const [hopTick, setHopTick] = useState(0) // bumped after every hop and every sign-in submit (a failed one records a refused row too)
   const [readTick, setReadTick] = useState(0) // bumped to re-read the record: the Re-read button and the one automatic re-read in Real
@@ -161,6 +163,7 @@ export default function App() {
       setState({})
       setCurrent('sign-in')
       setPiFlow(null)
+      setSignDialog(true)
       refreshCaptured()
     } else setError(res.body.error || 'Mode switch refused')
   }
@@ -189,6 +192,7 @@ export default function App() {
     }
     if (step.id === 'sign-in' && res.body.piFlow) {
       setPiFlow(res.body.piFlow) // real mode: show the credential form instead of advancing
+      setSignDialog(true)
       setState((s) => ({ ...s, [step.id]: { ...res.body, request: res.body.request ?? step.request } }))
       return // the credential form completes this hop
     }
@@ -206,18 +210,29 @@ export default function App() {
     setError(null)
     setResetError(null)
     const generation = ++evidenceGenerationRef.current
-    const reset = await api.reset()
-    if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
-    if (generation !== evidenceGenerationRef.current) return
-    consoleEvidenceRef.current = null
-    setState({})
-    setTokens([])
-    setCurrent('sign-in')
-    setPiFlow(null)
-    setError(null)
+    try {
+      const reset = await api.reset()
+      if (reset.status < 200 || reset.status >= 300) throw new Error(reset.body?.error || `Reset failed (${reset.status})`)
+      if (generation !== evidenceGenerationRef.current) return false
+      consoleEvidenceRef.current = null
+      setState({})
+      setTokens([])
+      setCurrent('sign-in')
+      setPiFlow(null)
+      setSignDialog(true)
+      setError(null)
+      return true
+    } catch (error) {
+      if (generation === evidenceGenerationRef.current) setResetError(error.message)
+      return false
+    }
   }
 
   const mode = info?.mode || 'mock'
+  // Step through shares Console's page-level sign-in lifecycle. Re-entering it
+  // restores the pending flow's UI without replaying the turn. The selection
+  // effect reprojects may legitimately leave a different Classic hop selected.
+  useEffect(() => { setSignDialog(view === 'walkthrough') }, [view])
   // Every visible Reset goes through Preparation's generation guard before touching
   // the engine, including the header control while the walkthrough is selected.
   const preparationReset = useRef(null)
@@ -237,6 +252,10 @@ export default function App() {
   // server journal. This projection adds no evidence: only received replies.
   function refreshClassic(body, catalog = stepsRef.current) {
     if (!body || body.source !== modeRef.current) return
+    // Only Step through owns this dialog. Console also projects its journal here
+    // while it is the visible page (and while it is hidden); that must not put a
+    // second, Classic modal over Console/Details or expose its credentials there.
+    if (view === 'walkthrough' && body.hops?.some((hop) => hop.id === 'sign-in') && body.trace?.some((entry) => entry.hopId === 'sign-in' && entry.status === 'awaiting-input')) setSignDialog(true)
     // Console can restore before the catalog request resolves. Keep the actual
     // journal, then apply it once the editable seven-hop steps are available.
     consoleEvidenceRef.current = body
@@ -301,6 +320,9 @@ export default function App() {
       return next
     })
     setCurrent((previous) => {
+      // A pending sign-in has its own page-level UI. Refreshing its journal must
+      // not undo the person's valid Classic-hop selection.
+      if (newest?.hopId === 'sign-in' && newest.status === 'awaiting-input' && currentSteps.some((step) => step.id === previous)) return previous
       if (previous === 'sign-in' && !currentSteps.some((step) => step.id === previous)) return newest?.hopId || currentSteps[0].id
       const attempted = currentSteps.find((step) => step.id === newest?.hopId)
       if (attempted && newest.status !== 'completed') return attempted.id
@@ -309,6 +331,8 @@ export default function App() {
     })
   }
 
+  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
+  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
   // The shared Console owns the same controlled header in Console and Details.
   const menu = useMemo(() => ({
     mode: { value: mode, onChange: switchMode, realAvailable: info ? info.realAvailable : null },
@@ -318,14 +342,13 @@ export default function App() {
     present: { active: presenter, onToggle: togglePresenter },
     help: { href: 'https://github.com/curtismu7/meridian-a2a-hop-LAB#readme' },
     version: LAB_VERSION,
-    // shellBar.onReset is the one Start over entry point in the Console spec.
-    // Preparation does not also subscribe its agent to lab:top-menu-reset.
-    onReset: () => preparationReset.current ? preparationReset.current() : startOver(),
+    // Every visible header uses the mounted Console's current coordinated Reset.
+    // Only before its first publication does the host perform a direct Reset.
+    // StartOver owns the complete deny/clear transaction; no companion event.
+    onReset: () => consoleHeader.extra?.onReset ? consoleHeader.extra.onReset() : startOver(),
     shelf: true,
     extra: { node: <><VerifyMark id="meridian-a2a-hop" /><ReturnLink app="meridian-a2a-hop" variant="header" /></>, sheet: <ReturnLink app="meridian-a2a-hop" variant="header" /> },
-  }), [mode, info, theme, talkOpen, fontStep, presenter])
-  const [consoleHeader, setConsoleHeader] = useState({ view: 'console', extra: null })
-  const onConsoleViewChange = useCallback((nextView, extra) => setConsoleHeader({ view: nextView, extra }), [])
+  }), [mode, info, theme, talkOpen, fontStep, presenter, consoleHeader.extra])
   const barProps = {
     ...menu,
     brand: { mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, href: '#', logo: { src: './branding/ping-identity.svg', alt: `${AIRLINE.name} · A2A, one hop at a time; Ping Identity`, width: 138, height: 24 } },
@@ -334,22 +357,26 @@ export default function App() {
       if (id === 'agent' && window.location.hash === '#step-through') window.history.replaceState({}, '', '/')
     } },
   }
+  // The visible external header must use the same coordinated Reset bridge as
+  // Console's own shell (draft, held-call denial, then the generation-guarded
+  // host reset), rather than starting a second host-only Reset operation.
   const consoleMenu = { ...menu, extra: { node: <>{menu.extra.node}{consoleHeader.extra?.node}</>, sheet: <>{menu.extra.sheet}{consoleHeader.extra?.sheet}</> } }
   const header = <ShellBar {...barProps} />
 
   return (
     <div className="app-root">
-      {view === 'walkthrough' && header}
+      {/* Off-canvas when unfocused, this is the first tab stop without introducing
+          a visible row above the application header. */}
       <a href={view === 'preparation' ? '#preparation-main' : '#walkthrough-main'} className="shell-skip">Skip to content</a>
-      {(error || resetError) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
-      {view === 'preparation' && <ModeBanner source={mode} banner={info?.banner ? fillCast(info.banner) : undefined} />}
+      {view === 'walkthrough' ? header : <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />}
+      {(error || (resetError && view === 'walkthrough')) && <div className="banner error" role="alert" data-testid={resetError ? "walkthrough-error" : undefined}>{resetError || error}</div>}
       <ReturnLink app="meridian-a2a-hop" />
+      {view === 'walkthrough' && piFlow && !state['sign-in']?.response?.access_token && !signDialog && <div className="preparation-sign-in notice" data-tone="warn" role="status" data-testid="walkthrough-sign-in-notice"><p className="notice__body">Sign-in is required to continue this request.</p><button type="button" className="btn" onClick={() => setSignDialog(true)}>Continue sign-in</button></div>}
       <div className={`console-host console-host--${consoleHeader.view}`} hidden={view !== 'preparation'}>
-      <ShellBar {...barProps} {...consoleMenu} brand={{ ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } }} />
-
-      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={(message) => setResetError(view === 'walkthrough' ? message : null)}
+      <PreparationView source={info?.mode || 'mock'} ready={info !== null} demoUser={demoUser} onReset={startOver} onEvidence={(body) => { if (body?.source !== mode) return; refreshClassic(body); setHopTick((n) => n + 1); refreshCaptured() }} resetRef={preparationReset} active={view === 'preparation'} onViewChange={onConsoleViewChange} onResetError={setResetError}
         shellBar={{ ...barProps, brand: { ...barProps.brand, mark: AIRLINE.shortName, name: `${AIRLINE.name} · A2A, one hop at a time`, logo: { src: './branding/ping-identity.svg', alt: 'Ping Identity', width: 138, height: 24 } } }} />
       </div>
+      {view === 'preparation' && <ModeBanner source={mode} banner={info?.banner ? fillCast(info.banner) : undefined} />}
       <main hidden={view !== 'walkthrough'} className="page" id="walkthrough-main" tabIndex={-1}>
       <h1 className="sr-only">{`${AIRLINE.shortName} A2A, one hop at a time`}</h1>
       <p className="lede">
@@ -369,7 +396,8 @@ export default function App() {
         </nav>
 
         <div className="main-pane">
-          {current === 'sign-in' && piFlow && !state['sign-in']?.response?.access_token && (
+          {signDialog && piFlow && !state['sign-in']?.response?.access_token && (
+            <FloatingDialog isOpen onClose={() => setSignDialog(false)} title="Sign in to PingAir" closeLabel="Cancel sign-in" closeAriaLabel="Dismiss sign-in" defaultWidth={480} defaultHeight={null} storageKey="meridian-a2a-hop.pi-flow-dialog" singletonKey="meridian-a2a-hop.pi-flow" testId="pi-flow-dialog">
             <SignInForm
               source={mode}
               banner={info?.banner ? fillCast(info.banner) : undefined}
@@ -389,6 +417,7 @@ export default function App() {
                 setHopTick((n) => n + 1) // a failed sign-in records a refused person row: re-read the record either way
                 if (body.ok && body.response?.access_token) {
                   setPiFlow(null)
+                  setSignDialog(false)
                   setState((s) => ({ ...s, 'sign-in': { ok: true, response: body.response, status: 200 } }))
                   refreshCaptured()
                   setCurrent('external-agent')
@@ -397,6 +426,7 @@ export default function App() {
                 }
               }}
             />
+            </FloatingDialog>
           )}
           {steps
             .filter((s) => s.id === current)

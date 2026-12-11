@@ -451,8 +451,8 @@ describe('Console data: current Mock run', () => {
     expect(res.body.data.trace.at(-1).detail.request).toMatchObject({ method: 'POST', door: 'meridian-payments', tool: 'query_account_payouts' })
     expect(res.body.data.trace.at(-1).detail.request.door).not.toBe('meridian-payouts')
     const hop = evidenceForTrace(res.body.data, res.body.journalIds).at(-1)
-    expect(hop.from).toBe('PingAir payments specialist')
-    expect(hop.to).toBe('Privilege door')
+    expect(hop.from).toBe('payments-mcp')
+    expect(hop.to).toBe('payouts-door')
   })
 
   it.each(['unknown-iss', 'actor-token-type-access', 'no-actor-token', 'skip-concierge', 'other-specialist-tool', 'wrong-door'])('rejects %s in a non-default workspace before executing or recording a prerequisite', async (presetId) => {
@@ -491,14 +491,14 @@ describe('Console token evidence projection', () => {
     expect(claims).toMatchObject({ exp: 1900000000, aud: 'meridian-web', act: { sub: 'external-agent' } })
     expect(claims).not.toHaveProperty('private_key')
     const hop = evidenceForTrace(data, ['token-1'])[0]
-    expect(hop).toMatchObject({ from: 'Jordan Ellis', to: 'Northbridge identity issuer' })
+    expect(hop).toMatchObject({ from: 'jordan', to: 'as' })
     expect(hop.response.body.person.claims).toEqual(claims)
     expect(hop.request.body.subject_token).toMatchObject({ payload: claims, header: { typ: 'redacted-token-evidence', status: expect.stringMatching(/withheld.*no signing algorithm is reported/) } })
     // Finding 8: the redacted token chain retains its safe claims and expiry.
     const exchange = evidenceForTrace(data, ['token-1', 'token-2']).find((step) => step.kind === 'token-exchange')
     expect(exchange.response.body['payouts-specialist'].claims).toEqual(claims)
     expect(exchange.request.body.subject_token).toMatchObject({ raw: null, redacted: true, header: { typ: 'redacted-token-evidence', status: expect.stringMatching(/withheld/) }, payload: claims })
-    expect(exchange).toMatchObject({ from: 'PingAir concierge', to: 'Northbridge identity issuer' })
+    expect(exchange).toMatchObject({ from: 'concierge', to: 'as' })
     const thirdParty = buildConsoleData({ source: 'mock', workspaceId: 'default', steps: [], runs: [{ id: 'token-1', source: 'mock', stepId: 'sign-in', newTokens: [token], result: { ok: true, step: 'sign-in', status: 200, response: { access_token: RAW } } }, { id: 'token-3', source: 'mock', stepId: 'third-party-exchange', newTokens: [{ ...token, label: 'Third-party exchange: external agent -> domain token' }], result: { ok: true, step: 'third-party-exchange', status: 200, response: { access_token: RAW } } }] })
     const actorExchange = evidenceForTrace(thirdParty, ['token-1', 'token-3']).find((step) => step.kind === 'actor-token')
     expect(actorExchange.request.body).toMatchObject({ subject_token: { raw: null, redacted: true, payload: claims }, actor_token: { raw: null, redacted: true, payload: claims } })

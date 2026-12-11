@@ -45,6 +45,10 @@ All components are presentational and never fetch. Every actor tile, lifeline bo
 
 `evidence.test.jsx` and `fixtures.js` are the tests a copy must keep passing (vitest + Testing Library + jsdom). `evidence.sha256` pins every copied file; regenerate it with the `Re-pin:` command on its first line. Text uses the `--fs-*` scale and retains a 13px floor when the evidence zoom or text-size control is reduced. The sequence scrolls horizontally only; step detail and tool panes grow to their content.
 
+## PingAir actor adapter
+
+`lanes.js` carries this lab's supplied-graph actors in addition to the canonical kit rows. In particular, `payments-mcp` is a deliberate wrong-door variant retained only here; the supplied graph itself has `payouts-mcp`. PingAir's local SHA manifest pins the resulting local bytes. Canonical kit changes are re-vendored around this adapter, not copied over it.
+
 ## Not ported (yet)
 
 Pop-out windows for the step detail and the reel (the actor card pops out), presenter mode, the legend, the reel's chain-view tabs (Tokens / MCP / Trust / Simple / Detailed / Demo Track), the Form/JSON payload toggle, "Inspect token claims" and "Show only this actor's steps". They depend on AI-DEMO2 services or modals and come in a later step.

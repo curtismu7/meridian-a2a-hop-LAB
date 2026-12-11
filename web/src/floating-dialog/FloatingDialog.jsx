@@ -66,6 +66,19 @@ function copyTheme(doc) {
   else doc.documentElement.removeAttribute("data-theme");
 }
 
+// CSSOM serializes URLs exactly as the source stylesheet wrote them. A popup is about:blank, where
+// root-relative and document-relative font/image URLs cannot resolve. Resolve each against the sheet
+// that owns the rule (not always the page), without touching opaque cross-origin rules.
+const absoluteCssUrl = (value, base, original) => {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(value) || value.startsWith("#")) return original;
+  try { return new URL(value, base).href; } catch { return original; }
+};
+function popupCssUrls(rule, base = document.baseURI) {
+  // The quoted @import form contains no url() token. Resolve both CSS spellings.
+  const imports = rule.replace(/(@import\s+)(["'])([^"']+)\2/g, (all, prefix, quote, value) => `${prefix}${quote}${absoluteCssUrl(value, base, value)}${quote}`);
+  return imports.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, (all, quote, value) => `url(${quote}${absoluteCssUrl(value, base, value)}${quote})`);
+}
+
 // Fill a popup's document: this page's stylesheets and theme, and one empty root for PopOutPortal. Anything a
 // previous build left (a reused window) is removed first, so there is never a second root or duplicate styles.
 function buildPopoutDocument(win, title) {
@@ -76,9 +89,25 @@ function buildPopoutDocument(win, title) {
   copyTheme(doc);
   for (const el of document.querySelectorAll('link[rel="stylesheet"], style')) {
     const copy = doc.importNode(el, true);
-    if (el.tagName === "LINK") copy.setAttribute("href", el.href);
-    copy.setAttribute("data-fd-copy", "");
-    doc.head.appendChild(copy);
+    let ruleText = null;
+    if (el.tagName === "LINK") {
+      // A cloned link has its own resource-loading lifetime in a new window: Chromium can leave its
+      // `sheet` null (https://issues.chromium.org/issues/396174245). Reuse the CSS this page already loaded
+      // instead; url() tokens are anchored to this page below. A cross-origin sheet stays a link because its rules are inaccessible.
+      try { ruleText = Array.from(el.sheet?.cssRules || [], (rule) => rule.cssText).join("\n"); } catch { /* link below */ }
+    }
+    if (ruleText) {
+      const style = doc.createElement("style");
+      style.textContent = popupCssUrls(ruleText, el.href || document.baseURI);
+      if (el.media) style.media = el.media;
+      style.setAttribute("data-fd-copy", "link");
+      doc.head.appendChild(style);
+    } else {
+      if (el.tagName === "LINK") copy.setAttribute("href", el.href);
+      else copy.textContent = popupCssUrls(copy.textContent);
+      copy.setAttribute("data-fd-copy", "");
+      doc.head.appendChild(copy);
+    }
   }
   doc.body.className = "fd-popout-document";
   const root = doc.createElement("div");

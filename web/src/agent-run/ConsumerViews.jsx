@@ -102,7 +102,7 @@ export default function ConsumerViews({ labId, site = {}, user, prompts = [], bu
       <SlotAttachProvider value={put}>
       <ShellBar {...shellBar} nav={nav} extra={extra} demoStory={story ? auto.demoStory : shellBar.demoStory} />
       <div className="ca-view" data-ca-view={view} key={view}>{page}</div>
-      {host && createPortal(<AgentRunLayout {...layoutProps} labId={layoutProps.labId ?? labId} agent={agent} evidence={evidence} />, host)}
+      {host && createPortal(<AgentRunLayout {...layoutProps} labId={layoutProps.labId ?? labId} agent={agent} evidence={evidence} view={view} />, host)}
       {overlays}
       {auto.bar}
       </SlotAttachProvider>

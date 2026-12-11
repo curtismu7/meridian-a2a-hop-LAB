@@ -22,10 +22,13 @@ jobs:
           canonical="$RUNNER_TEMP/AI-DEMO-Standalone"
           git init "$canonical"
           git -C "$canonical" remote add origin https://github.com/curtismu7/AI-DEMO-Standalone.git
-          git -C "$canonical" fetch --depth=1 origin 5fc6d17444205edaf69f609e9e881749410cfc31
+          git -C "$canonical" fetch --depth=1 origin c48e81c8dc4f5065f584a4e74dc32a6141c9ac95
           git -C "$canonical" checkout --detach FETCH_HEAD
-          test "$(git -C "$canonical" rev-parse HEAD)" = 5fc6d17444205edaf69f609e9e881749410cfc31
-      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test
+          test "$(git -C "$canonical" rev-parse HEAD)" = c48e81c8dc4f5065f584a4e74dc32a6141c9ac95
+      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test -w server
+      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test -w web
+      - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm run test:console
+      - run: node --test scripts/forbidden-filter.test.mjs
       - run: STANDALONE_UI_CANONICAL_URL=https://raw.githubusercontent.com/curtismu7/AI-DEMO-Standalone/main/shared/standalone-ui.css bash scripts/check-ui-standard.sh
 
   gitleaks:

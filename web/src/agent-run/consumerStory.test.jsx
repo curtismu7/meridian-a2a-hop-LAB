@@ -37,7 +37,7 @@ function StoryLab({ onRun, story = true, storyMode = "mock" }) {
     <ConsumerViews labId={LAB} site={site} user="alex" prompts={prompts} busy={busy} onAsk={ask} agent={agentEl}
       shellBar={{ brand: { mark: "PA", name: "PingAir" }, theme: { value: "light", onChange() {} }, mode: { value: "mock", onChange() {} } }}
       layoutProps={{ labId: LAB, onStartOver: () => setTurns([]), evidence }}
-      details={(slot) => <main data-testid="details-page"><h1>Details</h1>{slot}</main>}
+      details={(slot) => <div data-flow="details" data-testid="details-page">{slot}</div>}
       story={story ? { runHops: () => hops, held: false, answerHold: () => {}, mode: storyMode, modeKnown: true, overrides: null } : null} />
   );
 }

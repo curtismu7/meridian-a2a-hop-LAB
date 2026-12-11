@@ -1,8 +1,18 @@
 import { visible } from "./safeText";
 
 // Actors of the demo-hop/1 format (shared/hop-detail/README.md): label, initials, lane token (evidence.css), and the
-// teaching text an actor card shows. An id this table does not know falls back to the neutral lane.
+// teaching text an actor card shows. An id this table does not know falls back to the neutral lane. PingAir's supplied
+// reference graph adds jordan, external, as, concierge, payouts-mcp, payments-mcp and payouts-door below.
 export const ACTORS = {
+  // Supplied graph identities retain their own IDs so its run hops rejoin the
+  // original cards. Their lane tokens provide the standard Console colours.
+  jordan: { label: "Jordan Ellis", initials: "JE", lane: "browser", role: "The person signing in to PingAir.", sees: "the sign-in and payout result", never: "a signing key or client secret" },
+  external: { label: "Northbridge Agents", initials: "NA", lane: "agent", role: "The third-party external agent that establishes the actor chain.", sees: "its signed actor token and delegated response", never: "the person's password" },
+  as: { label: "Northbridge identity issuer", initials: "NI", lane: "idp", role: "The authorization server that signs in the person and exchanges tokens.", sees: "subject and actor tokens and the act claim", never: "the tool result" },
+  concierge: { label: "PingAir concierge", initials: "PC", lane: "a2a", role: "The airline concierge that routes a supported request to a specialist.", sees: "the request and routing result", never: "a client secret" },
+  "payouts-mcp": { label: "PingAir payouts specialist", initials: "PS", lane: "mcp", role: "The specialist that sends the authorized payout query through the Privilege door.", sees: "its delegated token and the payout result", never: "the person's password" },
+  "payments-mcp": { label: "PingAir payments specialist", initials: "PS", lane: "mcp", role: "The payments specialist whose call must go to the matching payments door in the wrong-door experiment.", sees: "its delegated token and the reported refusal", never: "the person's password" },
+  "payouts-door": { label: "Privilege door", initials: "PD", lane: "privilege", role: "The Privilege door that checks the specialist's call.", sees: "the delegated token and tool request", never: "the person's password" },
   browser: { label: "Browser", initials: "BR", lane: "browser", role: "The customer's browser. It signs in with a pi.flow (no redirect) and gives consent. This lab hands it the user token so you can follow it; a production app keeps tokens in the back end.", sees: "the sign-in, the consent screen and, in this lab, the user token", never: "the agent's token or any secret" },
   page: { label: "Page", initials: "PG", lane: "page", role: "The web page the agent is embedded in.", sees: "what the customer types and the agent's replies", never: "tokens or secrets" },
   agent: { label: "Agent", initials: "AG", lane: "agent", role: "The AI agent. It plans the call and asks the back end to run a tool for the customer.", sees: "the customer's request and the tool result", never: "the customer's password or token" },

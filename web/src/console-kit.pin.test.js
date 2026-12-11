@@ -4,11 +4,11 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = '5fc6d17444205edaf69f609e9e881749410cfc31'
+const COMMIT = 'c48e81c8dc4f5065f584a4e74dc32a6141c9ac95'
 const WORK = path.resolve(process.cwd(), '..')
 // Required both locally and in CI: never assume a particular sibling directory.
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
-const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit 5fc6d17444205edaf69f609e9e881749410cfc31 (CI checks out the pinned commit).'
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit c48e81c8dc4f5065f584a4e74dc32a6141c9ac95 (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
@@ -27,8 +27,15 @@ describe('Console shared-kit vendor pin', () => {
     }
   })
 
+  it('enforces the floating-dialog local manifest too', () => {
+    for (const line of readFileSync(path.join(WORK, 'web/src/floating-dialog/floating-dialog.sha256'), 'utf8').split('\n')) {
+      const match = /^([0-9a-f]{64})  (.+)$/.exec(line)
+      if (match) expect(sha(path.join(WORK, 'web/src/floating-dialog', match[2])), match[2]).toBe(match[1])
+    }
+  })
+
   it('keeps the Console sources and test identical to the pinned canonical commit', { timeout: 30000 }, () => {
-    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'useConsoleWidths.js']) {
+    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'TopologyView.jsx', 'useConsoleWidths.js']) {
       const vendored = readFileSync(path.join(WORK, 'web/src/agent-run', name))
       expect(vendored.equals(canonical(name)), `${name} differs from ${COMMIT}`).toBe(true)
     }

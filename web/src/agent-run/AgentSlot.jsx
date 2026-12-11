@@ -7,6 +7,8 @@ export const AgentPresetContext = createContext(null);
 // Console evidence holds cross the persistent host into its call-site-controlled composer.
 // They are not placement/modal blockers; ordinary send-busy remains composer's own state.
 export const AgentHoldContext = createContext(null);
+// A received Top Menu Reset blocks any automatic Send until deny plus reset have finished.
+export const AgentResetContext = createContext(null);
 // ConsumerViews keeps its own three-view routing; ConsoleViews uses only this slot contract.
 const SlotAttach = createContext(null);
 export const AgentSlotProvider = SlotAttach.Provider;

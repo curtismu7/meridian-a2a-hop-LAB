@@ -8,10 +8,10 @@ import { governanceOf } from '../agent-run/governance.js'
 import RecordingBadge from '../recordings/RecordingBadge.jsx'
 import { Json } from '../components/JsonPane.jsx'
 import SignInForm from '../SignInForm.jsx'
+import FloatingDialog from '../floating-dialog/FloatingDialog.jsx'
 import { api } from '../api.js'
 import { cast, fillCast } from '../cast.js'
 import { loadDiagram } from '../diagrams/index.js'
-import { ACTORS } from '../evidence/lanes.js'
 import './preparation.css'
 
 import { evidenceForTrace, recordedEvidence, replyForAction, presetsOf, reportedTraceIds, currentTraceIds, restoredTurns } from './evidence.js'
@@ -51,6 +51,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   const [selected, setSelected] = useState(null)
   const [restoration, setRestoration] = useState(null)
   const [waiting, setWaiting] = useState(false)
+  const [signDialog, setSignDialog] = useState(true)
   const [signBusy, setSignBusy] = useState(false)
   const [error, setError] = useState('')
   const [captureBusy, setCaptureBusy] = useState(false)
@@ -75,7 +76,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   useEffect(() => {
     const token = ++generation.current
     sending.current = false
-    setData({ ...EMPTY, source }); setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
+    setData({ ...EMPTY, source }); setTurns([]); setRestoration(null); updateDraft(''); setHistory([]); setRun({ hops: [], key: 'empty', recording: null }); setWaiting(false); setSignDialog(true); setSignBusy(false); setError(''); setCaptureBusy(false); setCaptureMessage('')
     restore().then(() => {}).catch(() => {})
     function restore() {
       return api.consoleData().then(({ status, body }) => {
@@ -88,6 +89,13 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         const hops = evidenceForTrace(enriched, ids, enriched.trace)
         setRun({ hops, key: 'restored', recording: null })
         setRestoration(hops.length ? { runKey: 'restored', text: 'Restored run: recorded evidence kept; no hop was replayed.' } : null)
+        // Restoring a pending flow is not a new sign-in request. Keep it on this
+        // page's Continue control rather than replaying a preset or opening a
+        // modal beneath Step through while Console is inactive.
+        if (enriched.trace?.some((entry) => entry.hopId === 'sign-in' && entry.status === 'awaiting-input')) {
+          setWaiting(true)
+          setSignDialog(false)
+        }
         // A fresh visit begins at the request guide, not a scroll position saved
         // after a previous prompt click. Restored evidence never replays a turn.
         window.scrollTo({ top: 0, behavior: 'instant' })
@@ -135,7 +143,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         const key = `action-${id}`
         setRun({ hops, key, recording: result.recorded || null })
         setTurns((items) => items.map((turn) => turn.id === lastKey(id) ? { ...turn, who: result.who || 'Agent', text: result.text, outcome: result.outcome, working: live.playing, runKey: key, steps: hops, governance: governanceOf(hops) } : turn))
-        if (result.pending || result.reason === 'awaiting-sign-in') setWaiting(true)
+        if (result.pending || result.reason === 'awaiting-sign-in') { setWaiting(true); setSignDialog(true) }
       }
     } catch (e) {
       if (import.meta.env.MODE === 'test') console.error('Preparation action failed:', e)
@@ -146,23 +154,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   }
 
   // The shared composer.step reveals an existing hop via live.stepForward().
-
-  const resetEvent = useRef(-1)
-
+  // The mounted AgentColumn owns callback/event delivery and operation identity.
+  // The host starts the requested generation without a second lifecycle guard.
   function startOver() {
-    const resetDraftEvent = draftEvent.current
-    // Canonical TopMenu invokes onReset and the AgentColumn event bridge in the
-    // same click task. Coalesce only those synchronous calls; a later task is a
-    // fresh activation, even if a previous asynchronous reset failed.
-    if (resetEvent.current !== -1) {
-      // AgentColumn also clears its controlled composer after awaiting its
-      // callback. Cancel the duplicate, leaving completion to the header path.
-      return false
-    }
-    const operation = startOverOnce().then((result) => result && draftEvent.current === resetDraftEvent)
-    resetEvent.current = operation
-    queueMicrotask(() => { resetEvent.current = -1 })
-    return operation
+    return startOverOnce()
   }
 
   async function startOverOnce() {
@@ -180,7 +175,10 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     setTurns((items) => wasWaiting ? items.map((turn) => turn.working ? { ...turn, working: false } : turn) : items)
     sending.current = false; setSignBusy(false); setCaptureBusy(false); setCaptureMessage('')
     try {
-      await onReset?.()
+      const reset = await onReset?.()
+      // The host reports HTTP failures explicitly; a false result preserves
+      // every mounted view just like its rejected legacy callback did.
+      if (reset === false) throw new Error('reset unavailable')
       // A later Reset owns completion. The shared composer preserves its draft
       // only for an explicit false, not for a superseded callback's undefined.
       if (generation.current !== token) return false
@@ -225,7 +223,12 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
   useEffect(() => {
     const returned = active && !wasActive.current
     wasActive.current = active
-    if (!returned) return
+    if (!returned) {
+      // Preparation stays mounted for Step through, but its body-portaled modal
+      // must not cover that other page. FloatingDialog closes its popup too.
+      if (!active) { setSignDialog(false); setSignBusy(false) }
+      return
+    }
     const token = ++generation.current
     // This tab owns every operation it started. Returning invalidates late
     // replies and releases their locks; a fresh prompt/export/sign-in may start.
@@ -239,13 +242,16 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       const enriched = { ...body, trace: safeConsoleTokens(body.trace) }
       setData(enriched)
       setRun({ hops: evidenceForTrace(enriched, currentTraceIds(enriched), enriched.trace), key: `refreshed-${token}`, recording: null })
+      // Completion may have happened in Step through while Console was hidden.
+      // Derive both directions from the fresh journal, not just pending -> true.
+      setWaiting(Boolean(enriched.trace?.some((entry) => entry.hopId === 'sign-in' && entry.status === 'awaiting-input')))
       onEvidenceRef.current?.(enriched)
     }).catch(() => {})
     if (!viewRef.current?.querySelector('[data-testid=agent-evidence-main]')) return
     const control = [...viewRef.current.querySelectorAll('[data-testid=extra-view-switch]')]
       .find((element) => element.textContent === 'Console view')
     control?.click()
-  }, [active])
+  }, [active, source])
 
   useEffect(() => {
     if (!resetRef) return undefined
@@ -269,6 +275,7 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
         setRun({ hops: evidenceForTrace(refreshed, currentTraceIds(refreshed), refreshed.trace), key: `signed-in-${token}`, recording: null })
       }
       setWaiting(false)
+      setSignDialog(false)
       setTurns((items) => [...items, { id: `sign-in-${token}`, you: null, who: 'Agent', text: 'Sign-in completed. Send the prompt again to run its remaining steps; the original turn was not replayed.', steps: [] }])
     } else setError(body.flow?.message || body.error || 'Sign-in did not complete. Your original prompt has not been replayed.')
     setSignBusy(false)
@@ -314,11 +321,19 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     {source === 'real' && presetsOf(data).some((preset) => preset.text === turns.filter((turn) => turn.you).at(-1)?.you) && live.done && !turns.at(-1)?.working && <button type="button" onClick={saveRecording} disabled={captureBusy} data-testid="save-recording">{captureBusy ? 'Exporting…' : 'Save as recording'}</button>}
     {captureMessage && <span role="status">{captureMessage}</span>}
   </>
-  const signInPanel = waiting ? <div data-testid="preparation-sign-in"><SignInForm key="preparation-real-sign-in" flowStatus={signBusy ? 'submitting' : 'inputRequired'} demoUser={demoUser} onSubmit={signIn} /><p>After signing in, send the prompt again. The original turn is not replayed.</p></div> : null
+  // Identity interaction belongs to the page, never to the Agent's conversation or
+  // its movable native window. The pending Continue control follows the same page
+  // across Console and Details without submitting another preset.
+  const signInPanel = waiting ? <div className="preparation-sign-in notice" data-tone="warn" role="status" data-testid="preparation-sign-in">
+    {signDialog ? <FloatingDialog isOpen onClose={() => setSignDialog(false)} title="Sign in to PingAir" closeLabel="Cancel sign-in" closeAriaLabel="Dismiss sign-in" defaultWidth={480} defaultHeight={null} storageKey="meridian-a2a-hop.pi-flow-dialog" singletonKey="meridian-a2a-hop.pi-flow" testId="pi-flow-dialog">
+      <SignInForm key="preparation-real-sign-in" flowStatus={signBusy ? 'submitting' : 'inputRequired'} demoUser={demoUser} onSubmit={signIn} />
+      <p>After signing in, send the prompt again. The original turn is not replayed.</p>
+    </FloatingDialog> : <><p className="notice__body">Sign-in is required to continue this request.</p><button type="button" className="btn" onClick={() => setSignDialog(true)}>Continue sign-in</button></>}
+  </div> : null
   const agent = <AgentColumn
     agent={{ initials: 'PA', name: cast.agent, actingFor: cast.person }}
-    status={status} now={nowOf(live)} starter={{ title: 'Ask the concierge', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
-    turns={chatTurns} live={live} panel={signInPanel} excludeFromViewSwitcher onStartOver={startOver}
+    status={status} now={nowOf(live)} starter={{ title: 'Welcome to Ping Air Agent, how can I help?', blurb: 'Choose a supported prompt from All prompts to fill and send it at once. Typing your own prompt still needs Send; edited or unknown text is not executed.' }}
+    turns={chatTurns} live={live} excludeFromViewSwitcher onStartOver={startOver}
     composer={{ kind: 'chat', value: draft, onChange: updateDraft, onSubmit: submit, running: pending || !ready, history, inputId: 'preparation-composer', maxLength: 300, placeholder: 'Choose a preset to send, or type and Send', step: { disabled: !stepAvailable, title: stepAvailable ? 'Reveal the next reported hop' : 'No further reported hop to reveal', onStep: live.stepForward } }}
     picker={picker}
   />
@@ -354,9 +369,9 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     return () => observer.disconnect()
   }, [])
 
-  // Reuse diagram-studio's actors and supported descriptions, but not its
-  // hand-positioned Classic coordinates or speculative routes. The kit lays out
-  // these six real endpoints and adds only edges the run actually reported.
+  // Reuse diagram-studio's supplied actors, geometry and descriptions. The server
+  // names the same roles in its evidence; keep those joined hops, without adding
+  // unrun payments/speculative graph routes. Unknown evidence remains visible.
   const graph = useMemo(() => {
     const studio = loadDiagram('mh-delegation-chain')
     const actors = {
@@ -367,8 +382,8 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
       'payouts-mcp': 'PingAir payouts specialist',
       'payouts-door': 'Privilege door',
     }
-    const nodes = studio.nodes.filter((node) => actors[node.id]).map(({ id, x, y, ...node }) => ({
-      ...node, id, label: actors[id], sub: node.sub.map(fillCast),
+    const nodes = studio.nodes.filter((node) => actors[node.id]).map((node) => ({
+      ...node, label: actors[node.id], sub: node.sub.map(fillCast),
     }))
     return { nodes, edges: [], steps: studio.steps }
   }, [])
@@ -388,12 +403,14 @@ export default function PreparationView({ source = 'mock', demoUser = '', ready 
     ],
     step: (hop) => hop.note,
   }
+  const consoleShellBar = { ...shellBar, resetStartOver: true }
   return <section ref={viewRef} id="preparation-main" tabIndex={-1} aria-label="Payouts concierge Console" data-testid="preparation-view">
+    {signInPanel}
     {restoration?.runKey === run.key && <div className="notice restored-run-note" data-tone="info" role="status" aria-label="Restored run" data-testid="restored-run-note"><p className="notice__body">{restoration.text}</p></div>}
     {error && <div className="banner error" role="alert">{error}</div>}
-    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={shellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
-      // App's shellBar.onReset delegates to generation-guarded startOver through
-    // resetRef; the layout therefore receives no second direct event bridge.
+    <ConsoleViews externalHeader={Boolean(onViewChange)} onViewChange={onViewChange} labId="/meridian-a2a-hop/" shellBar={consoleShellBar} prompts={prompts} usedPrompts={history} busy={pending || live.playing || !ready} agent={agent}
+      // The shell and layout share the same generation-guarded callback; Console
+      // invokes it through the mounted AgentColumn's complete Reset transaction.
     layoutProps={{ evidence, labId: '/meridian-a2a-hop/', onStartOver: () => resetRef?.current?.() }}
       details={(slot) => <div className="ca-page" data-testid="agent-evidence-main">{slot}</div>}
       run={{ hops: run.hops, shown: live.shown, live, selected, onSelect: setSelected, runKey: run.key, JsonView: Json, decision, mode: source }} graph={graph} intro={intro} poppyFlow={false} />
