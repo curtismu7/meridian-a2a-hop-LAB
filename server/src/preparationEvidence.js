@@ -10,8 +10,10 @@ const KINDS = { 'sign-in': 'sign-in', 'external-agent': 'live-actor-token', 'thi
 // Same domain actors as the supported Console graph. Arbitrary lane labels are
 // part of demo-hop/1; unlike the earlier routing-only projection this records
 // the actual specialist-to-door call rather than inventing a Page actor.
-const ACTORS = { 'sign-in': ['Jordan Ellis', 'Northbridge identity issuer'], 'external-agent': ['Northbridge Agents', 'Northbridge identity issuer'], 'third-party-exchange': ['Northbridge Agents', 'Northbridge identity issuer'], 'concierge-decides': ['Northbridge Agents', 'PingAir concierge'], 'exchange-payouts': ['PingAir concierge', 'Northbridge identity issuer'], 'mcp-payouts': ['PingAir payouts specialist', 'Privilege door'] }
-const ACTOR_NAMES = Object.fromEntries(Object.values(ACTORS).flat().map((name) => [name, { label: name, article: '' }]))
+// Evidence uses the supplied graph's IDs: the graph, lane colours and generic
+// Details can join these records without a browser-only display-name translation.
+const ACTORS = { 'sign-in': ['jordan', 'as'], 'external-agent': ['external', 'as'], 'third-party-exchange': ['external', 'as'], 'concierge-decides': ['external', 'concierge'], 'exchange-payouts': ['concierge', 'as'], 'mcp-payouts': ['payouts-mcp', 'payouts-door'] }
+const ACTOR_NAMES = { jordan: { label: 'Jordan Ellis', article: '' }, external: { label: 'Northbridge Agents', article: '' }, as: { label: 'Northbridge identity issuer', article: '' }, concierge: { label: 'PingAir concierge', article: '' }, 'payouts-mcp': { label: 'PingAir payouts specialist', article: '' }, 'payments-mcp': { label: 'PingAir payments specialist', article: '' }, 'payouts-door': { label: 'Privilege door', article: '' } }
 const SOURCE_LABELS = { gateway: 'Privilege door', 'lab-pre-check': 'This lab, before gateway contact', 'lab-guard': 'This lab guard, before any door call', 'door-unreachable': 'No responder: the door was unreachable', 'local-backends': 'This lab local backend; no gateway call' }
 // The raw compact JWT is withheld. Preserve that fact rather than presenting a
 // null header or inventing an algorithm that the redacted evidence did not show.
@@ -117,7 +119,7 @@ export function evidenceForTrace(data, ids, suppliedTrace = data?.trace, recorde
     const detail = entry.detail || {}
     // A wrong-door experiment is a different reported specialist endpoint, not
     // evidence that a payouts specialist accepted a payments-tool request.
-    if (entry.hopId === 'mcp-payouts' && detail.request?.door === 'meridian-payments') actors[0] = 'PingAir payments specialist'
+    if (entry.hopId === 'mcp-payouts' && detail.request?.door === 'meridian-payments') actors[0] = 'payments-mcp'
     const verdict = entry.status === 'completed' ? 'ok' : entry.status === 'refused' ? 'deny' : 'error'
     const routerNoMatch = entry.hopId === 'concierge-decides' && detail.decision?.matched === false
     const stages = (Array.isArray(detail.gatewayTrace) ? detail.gatewayTrace : []).slice(0, 10).flatMap((exchange) => (Array.isArray(exchange?.trace?.decisions) ? exchange.trace.decisions : []).slice(0, 20).map(stageOf))

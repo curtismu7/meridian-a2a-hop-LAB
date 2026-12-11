@@ -42,11 +42,14 @@ describe('App', () => {
     expect(await screen.findByTestId('console-view')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: /concierge/i })).toBeInTheDocument()
     expect(screen.getByText(/Simulation: every issuer, door and tool/i)).toBeInTheDocument()
+    expect(container.querySelector('.app-root').firstElementChild).toBe(screen.getByRole('link', { name: 'Skip to content' }))
+    expect(activeHeader().previousElementSibling).toBe(screen.getByRole('link', { name: 'Skip to content' }))
+    expect(document.querySelector('.console-host').nextElementSibling).toHaveAttribute('aria-label', 'Mode and source')
     expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveAttribute('href', '#preparation-main')
     expect(document.querySelectorAll('[id=preparation-main]')).toHaveLength(1)
     expect(container.querySelector('.app-root')).not.toHaveClass('shell')
     expect(container.querySelectorAll('.shell')).toHaveLength(0)
-    expect(container.querySelectorAll('.console-host:not([hidden]) .shell-bar')).toHaveLength(1)
+    expect(container.querySelectorAll('.app-root > .shell-bar')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Show details' })).toBeInTheDocument()
     expect(screen.getByTestId('mode-badge')).toHaveTextContent('Mock')
     expect(screen.getByTestId('shelf-link')).toBeInTheDocument()
@@ -145,6 +148,106 @@ describe('App', () => {
     expect(screen.getByTestId('hop-third-party-exchange')).not.toHaveTextContent('Accepted exchange evidence')
   })
 
+  it('keeps a restored pending flow in Console until Continue, then tells Classic after successful sign-in', async () => {
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} },
+    ]
+    const waiting = { ...empty, source: 'real', hops: steps, trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] }
+    const completed = { ...empty, source: 'real', hops: steps.map((step) => step.id === 'sign-in' ? { ...step, status: 'completed' } : step), trace: [{ id: 'complete', hopId: 'sign-in', status: 'completed', detail: { response: { status: 200 } } }] }
+    api.info.mockResolvedValue({ status: 200, body: { mode: 'real', realAvailable: true, demoUser: 'jordan@example.test' } })
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: waiting })
+    render(<App />)
+    await waitFor(() => expect(api.consoleData).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: 'Continue sign-in' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('console-view')).toBeVisible()
+    await act(async () => { activeClick('nav-steps') })
+    const modal = await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    globalThis.fetch = vi.fn(async (url) => url === '/api/flow/sign-in-submit'
+      ? { json: async () => ({ ok: true, response: { access_token: 'educational-only', status: 200 } }) }
+      : Promise.reject(new Error('offline')))
+    api.consoleData.mockResolvedValue({ status: 200, body: completed })
+    fireEvent.change(within(modal).getByLabelText('Username'), { target: { value: 'jordan@example.test' } })
+    fireEvent.change(within(modal).getByLabelText('Password'), { target: { value: 'synthetic-password' } })
+    fireEvent.click(within(modal).getByRole('button', { name: 'Sign in', exact: true }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument())
+    await act(async () => { activeClick('nav-agent') })
+    expect(await screen.findByTestId('composer-input')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue sign-in' })).not.toBeInTheDocument())
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    expect(api.runConsolePreset).not.toHaveBeenCalled()
+  })
+
+  it('restores pending Step through sign-in as a Continue notice until explicitly resumed', async () => {
+    window.history.replaceState({}, '', '/#step-through')
+    const steps = [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} }]
+    api.info.mockResolvedValue({ status: 200, body: { mode: 'real', realAvailable: true, demoUser: 'jordan@example.test' } })
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, source: 'real', hops: steps, trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] } })
+    render(<App />)
+    // This page was explicitly selected. Its existing pending flow opens here
+    // once mounted; Console's background projection must not open a second copy.
+    const restored = await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    fireEvent.click(within(restored).getByRole('button', { name: 'Cancel sign-in' }))
+    expect(await screen.findByTestId('walkthrough-sign-in-notice')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    expect(document.querySelector('.console-host')).toHaveAttribute('hidden')
+    expect(within(screen.getByTestId('agent-column')).queryByTestId('sign-in-form')).not.toBeInTheDocument()
+    expect(document.querySelector('main.page')).not.toHaveTextContent('password')
+    expect(screen.getByTestId('send-sign-in')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+    const modal = await screen.findByRole('dialog', { name: 'Sign in to PingAir' })
+    expect(modal).toHaveAttribute('aria-modal', 'true')
+    expect(within(modal).getByTestId('sign-in-form')).toBeInTheDocument()
+    fireEvent.click(within(modal).getByRole('button', { name: 'Cancel sign-in' }))
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument()
+    activeClick('nav-agent')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).not.toBeInTheDocument())
+    activeClick('nav-steps')
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    expect(api.run).not.toHaveBeenCalled()
+  })
+
+  it('removes Step through sign-in when Console is selected', async () => {
+    // Covered end to end in the native-window acceptance script: unlike this
+    // DOM interaction, the real floating dialog also enforces background inert.
+    window.history.replaceState({}, '', '/#step-through')
+    render(<App />)
+    await screen.findByTestId('send-sign-in')
+    activeClick('nav-agent')
+    expect(await screen.findByTestId('console-view')).toBeVisible()
+    expect(document.querySelector('main.page')).not.toBeVisible()
+  })
+
+  it('restores pending Step through sign-in without replacing the selected hop', async () => {
+    const steps = [
+      { id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} },
+      { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} },
+    ]
+    api.info.mockResolvedValue({ status: 200, body: { mode: 'real', realAvailable: true, demoUser: 'jordan@example.test' } })
+    api.steps.mockResolvedValue({ status: 200, body: { steps } })
+    api.consoleData.mockResolvedValue({ status: 200, body: { ...empty, source: 'real', hops: steps, trace: [{ id: 'waiting', hopId: 'sign-in', status: 'awaiting-input', detail: {} }] } })
+    render(<App />)
+    await screen.findByTestId('console-view')
+    await act(async () => { activeClick('nav-steps') })
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '2 · External agent' }))
+    expect(screen.getByRole('button', { name: '2 · External agent' })).toHaveClass('current')
+    expect(screen.queryByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
+    expect(screen.getByTestId('walkthrough-sign-in-notice')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue sign-in' }))
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    await act(async () => { activeClick('nav-agent') })
+    await screen.findByTestId('composer-input')
+    await act(async () => { activeClick('nav-steps') })
+    expect(await screen.findByRole('dialog', { name: 'Sign in to PingAir' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: '2 · External agent' })).toHaveClass('current'))
+    expect(api.run).not.toHaveBeenCalled()
+  })
+
   it('clears all invalidated walkthrough results, tokens and pi.flow after a mode switch', async () => {
     api.info.mockResolvedValue({ status: 200, body: { mode: 'real', realAvailable: true } })
     api.steps.mockResolvedValue({ status: 200, body: { steps: [{ id: 'sign-in', n: 1, title: 'Sign in', actors: [], blurb: 'Sign in', refusals: [], request: {} }, { id: 'external-agent', n: 2, title: 'External agent', actors: [], blurb: 'External agent', refusals: [], request: {} }] } })
@@ -171,7 +274,7 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByTestId('send-external-agent')).toBeInTheDocument())
     fireEvent.click(screen.getByTestId('send-external-agent'))
     await waitFor(() => expect(screen.getByRole('button', { name: /External agent/ })).toHaveClass('done'))
-    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    fireEvent.click(screen.getByRole('button', { name: '✓ · Sign in', exact: true }))
     expect(await screen.findByTestId('sign-in-form')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /External agent/ })).toHaveClass('done')
     expect(within(captured).getByText('educational-raw-token')).toBeInTheDocument()
@@ -358,7 +461,8 @@ describe('App', () => {
     activeClick('nav-steps')
     activeClick('nav-agent')
     expect(await screen.findByTestId('agent-evidence-main')).toBeVisible()
-    expect(document.querySelector('.console-host--details').querySelectorAll('.shell-bar')).toHaveLength(1)
+    expect(document.querySelectorAll('.console-host--details > .shell-bar')).toHaveLength(0)
+    expect(activeHeader()).toHaveClass('shell-bar--console')
     fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
     expect(await screen.findByTestId('console-view')).toBeVisible()
     expect(screen.queryByTestId('agent-evidence-main')).not.toBeInTheDocument()

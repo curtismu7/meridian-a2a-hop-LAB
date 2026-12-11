@@ -339,8 +339,19 @@ describe("narrow screens", () => {
 describe("pop-out", () => {
   test("opens a same-origin blank popup with this page's stylesheets and theme, and renders the content there", () => {
     document.documentElement.setAttribute("data-theme", "dark");
-    const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "/assets/app.css"; document.head.appendChild(link);
+    history.replaceState(null, "", "/meridian-a2a-hop/");
+    const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "/assets/app.css";
+    const sheet = document.createElement("style");
+    sheet.textContent = ".dialog-copy-probe { color: rgb(1, 2, 3); }";
+    document.head.appendChild(sheet);
+    Object.defineProperty(link, "sheet", { configurable: true, get: () => sheet.sheet });
+    document.head.appendChild(link);
     const st = document.createElement("style"); st.textContent = ".probe-rule{}"; document.head.appendChild(st);
+    const fontLink = document.createElement("link"); fontLink.rel = "stylesheet"; fontLink.href = "./assets/fonts.css";
+    const fontSheet = document.createElement("style"); fontSheet.textContent = '@font-face { font-family: "Probe"; src: url("../fonts/probe.woff2") format("woff2"); }';
+    document.head.appendChild(fontSheet);
+    Object.defineProperty(fontLink, "sheet", { configurable: true, get: () => fontSheet.sheet });
+    document.head.appendChild(fontLink);
     const win = fakeWindow();
     const open = vi.spyOn(window, "open").mockReturnValue(win);
     render(<Counter />);
@@ -352,13 +363,59 @@ describe("pop-out", () => {
     expect(features).toMatch(/^popup,width=\d+,height=\d+/);
     const doc = win.document;
     expect(doc.documentElement.getAttribute("data-theme")).toBe("dark");
-    expect(doc.head.querySelector('link[rel="stylesheet"]').getAttribute("href")).toBe(link.href);
+    expect(doc.head.querySelector('style[data-fd-copy="link"]').textContent).toContain(".dialog-copy-probe");
+    const copied = [...doc.head.querySelectorAll('style[data-fd-copy="link"]')].map((style) => style.textContent).join("\n");
+    // about:blank resolves no relative resource. A linked sheet's relative URL
+    // is against that sheet, not the opener document or the popup's URL.
+    expect(copied).toContain(`${window.location.origin}/meridian-a2a-hop/fonts/probe.woff2`);
+    expect(copied).not.toContain('url("../fonts/probe.woff2")');
+    expect(copied).not.toContain('url(../fonts/probe.woff2)');
+    fontLink.remove(); fontSheet.remove();
+    expect(doc.head.querySelector('link[rel="stylesheet"]')).toBeNull();
     expect([...doc.head.querySelectorAll("style")].some((s) => s.textContent.includes(".probe-rule"))).toBe(true);
+    // An adopted popup needs the already loaded CSS, not another copy of a cloned link's pending load.
     expect(within(doc.body).getByRole("dialog", { name: "Counter" })).toBeTruthy();
     // the in-page dialog is replaced by the placeholder
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("fd-placeholder").textContent).toContain("Counter is open in a separate window");
-    link.remove(); st.remove();
+    link.remove(); st.remove(); sheet.remove(); history.replaceState(null, "", "/");
+  });
+
+  test("a copied link keeps media and resolves both @import syntaxes against its owning stylesheet", () => {
+    history.replaceState(null, "", "/meridian-a2a-hop/");
+    const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "./assets/theme/main.css"; link.media = "print";
+    // jsdom omits imports from CSSOM, but its accessible-name calculation can
+    // touch an unloaded import after a style is attached. Supply the text via
+    // the same read-only CSSOM the component consumes in a real browser.
+    Object.defineProperty(link, "sheet", { configurable: true, value: { cssRules: [{ cssText: '@import "./nested.css"; @import url("../shared/base.css") screen; @media (min-width: 40rem) { .probe-rule { color: red; } }' }] } });
+    document.head.appendChild(link);
+    const win = fakeWindow(); vi.spyOn(window, "open").mockReturnValue(win);
+    render(<Counter />);
+    fireEvent.click(screen.getByRole("button", { name: "Pop out to a new window" }));
+    const copy = [...win.document.head.querySelectorAll('style[data-fd-copy="link"]')].at(-1);
+    expect(copy.getAttribute("media")).toBe("print");
+    expect(copy.textContent).toContain(`${window.location.origin}/meridian-a2a-hop/assets/theme/nested.css`);
+    expect(copy.textContent).toContain(`${window.location.origin}/meridian-a2a-hop/assets/shared/base.css`);
+    expect(copy.textContent).toContain("@media (min-width: 40rem)");
+    link.remove(); history.replaceState(null, "", "/");
+  });
+
+  test("an unreadable cross-origin stylesheet stays an absolute-URL link", () => {
+    // Isolate this source from preceding tests' link/probe styles without
+    // destroying the React application's head nodes during render.
+    const probeLinks = [...document.head.querySelectorAll('link[rel="stylesheet"], style')];
+    for (const node of probeLinks) node.remove();
+    const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "https://cdn.example/app.css";
+    Object.defineProperty(link, "sheet", { configurable: true, get: () => ({ get cssRules() { throw new DOMException("Origin", "SecurityError"); } }) });
+    document.head.appendChild(link);
+    const win = fakeWindow();
+    vi.spyOn(window, "open").mockReturnValue(win);
+    render(<Counter />);
+    fireEvent.click(screen.getByRole("button", { name: "Pop out to a new window" }));
+    expect(win.document.head.querySelector('link[rel="stylesheet"]').getAttribute("href")).toBe(link.href);
+    expect(win.document.head.querySelector('style[data-fd-copy="link"]')).toBeNull();
+    link.remove();
+    for (const node of probeLinks) document.head.appendChild(node);
   });
 
   test("the popped-out content stays live: a click there updates state held in this page", () => {

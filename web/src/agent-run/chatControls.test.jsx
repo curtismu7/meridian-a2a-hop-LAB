@@ -137,6 +137,38 @@ describe("Opt-in multi-line composer", () => {
     expect(pick).not.toHaveBeenCalled();
   });
 
+  test("a pick is typed into the box a few characters at a time, then sent once; editing it calls the send off", () => {
+    vi.useFakeTimers();
+    const before = window.matchMedia;
+    window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} });
+    try {
+      const send = vi.fn();
+      const groups = [{ label: "Prompts", items: [{ id: "a", text: "book me a seat", onPick: vi.fn() }] }];
+      render(<AgentColumn agent={agent} turns={[]} picker={{ label: "All prompts", fillInput: true, groups }} composer={{ kind: "chat", onSubmit: send }} />);
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(screen.getByTestId("wtt-select"), { target: { value: "a" } });
+      expect(input).toHaveValue("");
+      act(() => { vi.advanceTimersByTime(25); });
+      expect(input).toHaveValue("b");
+      fireEvent.submit(input.closest("form"));
+      expect(send).not.toHaveBeenCalled(); // half typed
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(input).toHaveValue("book me a seat");
+      expect(send).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(700); });
+      expect(send).toHaveBeenCalledExactlyOnceWith("book me a seat");
+      fireEvent.change(screen.getByTestId("wtt-select"), { target: { value: "a" } });
+      act(() => { vi.advanceTimersByTime(50); });
+      fireEvent.change(input, { target: { value: "mine" } });
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(input).toHaveValue("mine");
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      window.matchMedia = before;
+      vi.useRealTimers();
+    }
+  });
+
   test("the ordinary composer remains a one-line input", () => {
     render(<AgentColumn agent={agent} turns={[]} composer={{ kind: "chat", onSubmit() {} }} />);
     expect(screen.getByTestId("composer-input").tagName).toBe("INPUT");

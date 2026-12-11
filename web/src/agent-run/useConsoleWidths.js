@@ -3,10 +3,17 @@ import { useMediaQuery } from "./FlowControls";
 
 export const consoleWidthsKey = (labId) => `agentRun.console-widths:${labId}`;
 const MIN_CHAT = 240;
+// The unsaved row is 2 : 3 : 2 (Chat : Agent activity : Token chain, owner reference 2026-12-10). Chat starts no
+// narrower than this so its type box, Step and Send stay usable; a visitor can still drag it down to MIN_CHAT.
+const DEFAULT_SHARE = 60;
+const DEFAULT_CHAT_MIN = 300;
+const DEFAULT_CHAT = `minmax(${DEFAULT_CHAT_MIN}px, 0.8fr)`;
 const MIN_EVIDENCE = 220;
 const PROMPT_WIDTH = 260;
 const SEPARATORS = 36;
-const MIN_ROW = PROMPT_WIDTH + SEPARATORS + MIN_CHAT + MIN_EVIDENCE * 2;
+// An unsaved Chat must not activate fixed-width evidence tracks below its own
+// 300px default. Once tracks are established, Home may deliberately use MIN_CHAT.
+const MIN_ROW = PROMPT_WIDTH + SEPARATORS + DEFAULT_CHAT_MIN + MIN_EVIDENCE * 2;
 
 function readWidths(key) {
   try {
@@ -14,10 +21,10 @@ function readWidths(key) {
     const chat = Number.isFinite(raw?.chat) && raw.chat >= MIN_CHAT ? raw.chat : null;
     // Migrate a valid two-column choice from the earlier independent resizers; otherwise use A2A's equal split.
     const legacyShare = Number.isFinite(raw?.trace) && raw.trace >= MIN_EVIDENCE && Number.isFinite(raw?.tokens) && raw.tokens >= MIN_EVIDENCE
-      ? Math.round((raw.trace / (raw.trace + raw.tokens)) * 100) : 50;
+      ? Math.round((raw.trace / (raw.trace + raw.tokens)) * 100) : DEFAULT_SHARE;
     const share = Number.isFinite(raw?.share) && raw.share >= 25 && raw.share <= 75 ? raw.share : legacyShare;
     return { chat, share };
-  } catch { return { chat: null, share: 50 }; }
+  } catch { return { chat: null, share: DEFAULT_SHARE }; }
 }
 
 function bounds(total, share) {
@@ -55,9 +62,8 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
   // Fractional tracks are useful at desktop widths; compact rows need their real minimums instead.
   // The stacking query alone disables resizing: a compact row still has two visible, working splitters.
   const stacked = useMediaQuery("(max-width: 1100px)");
-  // Match the viewport stack boundary: a narrower grid still owns its seven tracks
-  // until that query stacks them. Otherwise 1101–1165px gets the fixed fallback
-  // columns without desktop placement, putting evidence on splitter tracks.
+  // Content width, not only the viewport, decides when seven fixed tracks fit.
+  // This also stacks a narrow container in a wider window without hiding any panel.
   const wide = total >= MIN_ROW && !stacked;
   const narrow = stacked;
   const residual = total - PROMPT_WIDTH - SEPARATORS;
@@ -71,7 +77,7 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
   const renderedChat = () => {
     if (chat != null) return chat;
     const measured = grid.current ? Number.parseFloat(getComputedStyle(grid.current).gridTemplateColumns.split(" ")[2]) : NaN;
-    return Math.max(MIN_CHAT, Math.min(maxChat, Math.round(measured || residual * 0.6)));
+    return Math.max(MIN_CHAT, Math.min(maxChat, Math.round(measured || MIN_CHAT)));
   };
   const splitter = {
     className: "console-resize console-evidence-splitter", role: "separator", tabIndex: narrow ? -1 : 0,
@@ -88,7 +94,7 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
       if (next == null) return;
       event.preventDefault(); split(next);
     },
-    onDoubleClick: () => { if (!narrow && !traceCollapsed && !tokensCollapsed) split(50); },
+    onDoubleClick: () => { if (!narrow && !traceCollapsed && !tokensCollapsed) split(DEFAULT_SHARE); },
     onPointerDown: (event) => {
       if (narrow || event.button !== 0 || event.ctrlKey || traceCollapsed || tokensCollapsed) return;
       event.preventDefault();
@@ -159,12 +165,12 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
     },
   };
   const handles = { chat: chatResize, evidence: splitter };
-  // Flexible evidence factors make the default 3fr:1fr:1fr exactly 60:20:20 of the
-  // flexible width. The fr unit is required: Chrome rejects a unitless minmax() maximum.
+  // Flexible factors: at the default share the evidence tracks are 1.2fr and 0.8fr against Chat's 0.8fr.
+  // The fr unit is required: Chrome rejects a unitless minmax() maximum.
   const traceTrack = traceCollapsed ? "48px" : tokensCollapsed ? "minmax(220px, 1fr)" : `minmax(220px, ${share / 50}fr)`;
   const tokenTrack = tokensCollapsed ? "48px" : traceCollapsed ? "minmax(220px, 1fr)" : `minmax(220px, ${(100 - share) / 50}fr)`;
-  // An explicit width is an exact Chat track, not merely its minimum: Chat trades space with the two evidence panels.
-  const chatTrack = chat == null ? "minmax(240px, 3fr)" : `${chat}px`;
+  // A width the visitor set is an exact track: both evidence panels keep the remaining space.
+  const chatTrack = chat == null ? DEFAULT_CHAT : `${chat}px`;
   const template = `260px 12px ${chatTrack} 12px ${traceTrack} 12px ${tokenTrack}`;
   return { grid, handles, template, wide };
 }
@@ -172,26 +178,30 @@ export default function useConsoleWidths(labId, { traceCollapsed = false, tokens
 // A wide window that is short (a laptop): the Console trims its unsized evidence and working row so the prompt box and Send stay on the
 // first screen (owner 2026-12-09). Saved sizes and the agreed 240/200px diagram defaults still win.
 export const useShortScreen = () => useMediaQuery("(min-width: 1101px) and (max-height: 900px)");
-export function useEvidenceHeight(labId, panel, collapsed) {
+export function useEvidenceHeight(labId, panel, collapsed, fill = 0) {
   const key = `agentRun.console-height:${labId}:${panel}`;
   const stacked = useMediaQuery("(max-width: 1100px)");
   const short = useShortScreen();
-  const initialHeight = stacked ? 600 : short ? 300 : 420;
-  const [height, setHeight] = useState(() => {
-    try { const value = Number(localStorage.getItem(key)); return value >= 200 && value <= 900 ? value : initialHeight; } catch { return initialHeight; }
+  // Once laid out, the exact available-bottom measurement wins, below the nominal minimum
+  // and above the manual resize cap alike; 300/420px are only pre-layout fallbacks.
+  const initialHeight = stacked ? 600 : fill > 0 ? fill : short ? 300 : 420;
+  const [saved, setSaved] = useState(() => {
+    try { const value = Number(localStorage.getItem(key)); return value >= 200 && value <= 900 ? value : null; } catch { return null; }
   });
+  const height = saved ?? initialHeight;
   const stopDrag = useRef(() => {});
   useEffect(() => () => stopDrag.current(), []);
   const resize = useCallback((next) => {
     const value = Math.max(200, Math.min(900, Math.round(next)));
-    setHeight(value);
+    setSaved(value);
     try { localStorage.setItem(key, String(value)); } catch { /* page only */ }
   }, [key]);
+  const reset = () => { setSaved(null); try { localStorage.removeItem(key); } catch { /* page only */ } };
   const handle = {
     className: "console-height-resize", role: "separator", tabIndex: collapsed ? -1 : 0,
     "aria-label": `Resize ${panel} height`, "aria-orientation": "horizontal", "aria-disabled": collapsed ? "true" : undefined,
     "aria-valuemin": 200, "aria-valuemax": 900, "aria-valuenow": height, "aria-valuetext": `${height} pixel ${panel} height`,
-    title: `Drag or use arrow keys to resize ${panel}`, onDoubleClick: () => { if (!collapsed) resize(initialHeight); },
+    title: `Drag or use arrow keys to resize ${panel}`, onDoubleClick: () => { if (!collapsed) reset(); },
     onKeyDown: (event) => {
       if (collapsed) return;
       const next = event.key === "ArrowUp" ? height - (event.shiftKey ? 80 : 40)
@@ -221,9 +231,20 @@ export function useEvidenceHeight(labId, panel, collapsed) {
 export function useDiagramHeight(labId) {
   const phone = useMediaQuery("(max-width: 1100px)");
   const key = `agentRun.console-diagram-height:${labId}`;
+  const initial = phone ? 200 : 240;
+  const readHeight = () => {
+    try { const value = localStorage.getItem(key); return { value: value == null ? null : Number(value), saved: value != null }; } catch { return { value: null, saved: false }; }
+  };
   const [height, setHeight] = useState(() => {
-    try { const value = Number(localStorage.getItem(key)); return value >= 160 && value <= 720 ? value : phone ? 200 : 240; } catch { return phone ? 200 : 240; }
+    const { value, saved } = readHeight();
+    return saved && value >= 160 && value <= 720 ? value : initial;
   });
+  useEffect(() => {
+    // Only an explicit visitor choice crosses breakpoints. An unsaved desktop
+    // default must become the 200px phone default, and Reset clears the choice.
+    const { value, saved } = readHeight();
+    setHeight(saved && value >= 160 && value <= 720 ? value : initial);
+  }, [initial]);
   const stopDrag = useRef(() => {});
   useEffect(() => () => stopDrag.current(), []);
   const resize = (next) => {
@@ -256,4 +277,23 @@ export function useDiagramHeight(labId) {
     window.addEventListener("pointercancel", up);
   };
   return { height, onKeyDown, onPointerDown };
+}
+
+// The room between the top of the Console grid and the bottom of the page (44px: the padding below the grid).
+export function useFillHeight(gridRef, active) {
+  const [fill, setFill] = useState(0);
+  useLayoutEffect(() => {
+    if (!active) { setFill(0); return undefined; }
+    const measure = () => {
+      const element = gridRef.current;
+      if (!element || !element.getBoundingClientRect().width) return; // not laid out yet; retain the last real measurement
+      setFill(Math.max(0, Math.floor(window.innerHeight - (element.getBoundingClientRect().top + window.scrollY) - 44)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(document.body);
+    return () => { window.removeEventListener("resize", measure); observer?.disconnect(); };
+  }, [active, gridRef]);
+  return fill;
 }

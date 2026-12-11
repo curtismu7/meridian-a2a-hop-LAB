@@ -286,8 +286,8 @@
   .fullscreen--fixed { padding: var(--s-2); }
 }
 
-/* Below 900px evidence precedes the chat and normal page scrolling holds the complete approval and dock. */
-@media (max-width: 899px) { .agentcol { max-height: none; } .evcol { order: -1; } }
+/* Below 900px the chat stays first (owner, 2026-12-10) and normal page scrolling holds the complete approval and dock. */
+@media (max-width: 899px) { .agentcol { max-height: none; } }
 
 /* Once the chat has turns the prompts wrap naturally; the transcript is the only inner scroller. */
 .agentcol[data-talking] .agentcol__foot { max-height: none; overflow: visible; }

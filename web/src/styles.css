@@ -8,6 +8,9 @@ body {
   color: var(--text);
 }
 .app-root { padding-bottom: 32px; }
+/* Keyboard-first, but no visible row above the Top menu when it is not focused. */
+.shell-skip { position: absolute; left: -10000px; top: 8px; z-index: var(--z-modal, 1000); padding: 8px 12px; background: var(--surface); }
+.shell-skip:focus { left: 8px; }
 .page { max-width: 2200px; margin: 0 auto; padding: 16px 0 32px; }
 main:focus:not(:focus-visible) { outline: none; }
 

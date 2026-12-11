@@ -4,11 +4,11 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
-const COMMIT = '08d513a0633969012b8509629502db2c84d06d7f'
+const COMMIT = '791d33ede4d97512d5a67dd88a45d2ecedef5200'
 const WORK = path.resolve(process.cwd(), '..')
 // Required both locally and in CI: never assume a particular sibling directory.
 const META = process.env.MERIDIAN_CANONICAL_CHECKOUT
-const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit 08d513a0633969012b8509629502db2c84d06d7f (CI checks out the pinned commit).'
+const canonicalError = 'Set MERIDIAN_CANONICAL_CHECKOUT to an AI-DEMO-Standalone checkout containing commit 791d33ede4d97512d5a67dd88a45d2ecedef5200 (CI checks out the pinned commit).'
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function canonical(name) {
   const relative = `shared/agent-run/${name}`
@@ -27,13 +27,21 @@ describe('Console shared-kit vendor pin', () => {
     }
   })
 
-  it('keeps the Console sources and test identical to the pinned canonical commit', { timeout: 30000 }, () => {
-    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'ConsoleViews.jsx', 'ConsoleViews.test.jsx', 'console.css', 'useConsoleWidths.js']) {
+  it('enforces the floating-dialog local manifest too', () => {
+    for (const line of readFileSync(path.join(WORK, 'web/src/floating-dialog/floating-dialog.sha256'), 'utf8').split('\n')) {
+      const match = /^([0-9a-f]{64})  (.+)$/.exec(line)
+      if (match) expect(sha(path.join(WORK, 'web/src/floating-dialog', match[2])), match[2]).toBe(match[1])
+    }
+  })
+
+  it('keeps genuinely unadapted Console sources identical to the pinned canonical commit', { timeout: 30000 }, () => {
+    // ConsoleViews.jsx, its test and useConsoleWidths.js carry intentional
+    // PingAir contracts. Their manifest pins and local behaviour tests cover
+    // them; claiming those copies match the canonical commit would be false.
+    for (const name of ['AgentColumn.jsx', 'AgentSlot.jsx', 'ConsoleFlow.jsx', 'console.css']) {
       const vendored = readFileSync(path.join(WORK, 'web/src/agent-run', name))
       expect(vendored.equals(canonical(name)), `${name} differs from ${COMMIT}`).toBe(true)
     }
-    const manifest = readFileSync(path.join(WORK, 'web/src/agent-run/agent-run.sha256'), 'utf8')
-    expect(manifest).toBe(canonical('agent-run.sha256').toString('utf8'))
   })
 
   it('keeps the canonical prompt contract in its vendored documentation', () => {
