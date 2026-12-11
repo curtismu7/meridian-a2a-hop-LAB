@@ -22,9 +22,9 @@ jobs:
           canonical="$RUNNER_TEMP/AI-DEMO-Standalone"
           git init "$canonical"
           git -C "$canonical" remote add origin https://github.com/curtismu7/AI-DEMO-Standalone.git
-          git -C "$canonical" fetch --depth=1 origin 791d33ede4d97512d5a67dd88a45d2ecedef5200
+          git -C "$canonical" fetch --depth=1 origin 5b7d2ae3cb32c802a5646761ca7d4e3ce020dd98
           git -C "$canonical" checkout --detach FETCH_HEAD
-          test "$(git -C "$canonical" rev-parse HEAD)" = 791d33ede4d97512d5a67dd88a45d2ecedef5200
+          test "$(git -C "$canonical" rev-parse HEAD)" = 5b7d2ae3cb32c802a5646761ca7d4e3ce020dd98
       - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test -w server
       - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm test -w web
       - run: MERIDIAN_CANONICAL_CHECKOUT="$RUNNER_TEMP/AI-DEMO-Standalone" npm run test:console

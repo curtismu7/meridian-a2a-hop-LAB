@@ -124,6 +124,8 @@ export function factFor(hop, entry) {
 // "identity provider", true in Mock and Real. Any other id reads as itself with - and _ as spaces.
 // Fills the title, the fact and spec.mandate, spec.why and spec.failure; returns a new spec and never mutates the catalog's.
 const DEFAULT_NAMES = {
+  jordan: 'Jordan Ellis', external: 'Northbridge Agents', as: 'Northbridge identity issuer', concierge: 'PingAir concierge',
+  'payouts-mcp': 'PingAir payouts specialist', 'payouts-door': 'Privilege door',
   browser: 'browser', page: 'page', agent: 'agent', bff: 'BFF', idp: 'identity provider', 'mcp-as': 'MCP auth server', gateway: 'gateway',
   authorize: 'Authorize', mcp: 'MCP tool', a2a: 'A2A agent', hitl: 'human approval', privilege: 'Privilege gateway', registry: 'agent registry',
   credentials: 'credential store', lab: 'lab server', pingcli: 'Ping CLI', 'pingone-auth': 'PingOne token endpoint',
