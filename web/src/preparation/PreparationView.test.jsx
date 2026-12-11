@@ -25,7 +25,8 @@ const runBody = (result, overrides = {}) => ({ ...result, ...(result.pending ? {
 const resetShell = (resetRef) => ({ onReset: () => resetRef?.current?.() })
 
 beforeEach(() => {
-  window.matchMedia = (query) => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  // Reduced motion fills a picked preset immediately; retain the existing send, draft and outcome assertions.
+  window.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.clearAllMocks(); api.consoleData.mockResolvedValue({ status: 200, body: empty }); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/'); document.documentElement.lang = 'en' })
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); vi.useRealTimers(); globalThis.IS_REACT_ACT_ENVIRONMENT = true })
 
@@ -39,6 +40,17 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('starter-actor-browser')).not.toBeInTheDocument()
     expect([...document.querySelectorAll('.ev-starter__cast > li > span:last-child')].map((item) => item.textContent)).toEqual(['Jordan Ellis', 'Northbridge Agents', 'Northbridge identity issuer', 'PingAir concierge', 'PingAir payouts specialist', 'Privilege door'])
     expect(screen.getByTestId('shell-brand')).toHaveTextContent('PingAir A2A, one hop at a time')
+  })
+
+  it('retains one named main in standalone Details and on returning to Console', async () => {
+    render(<PreparationView source="mock" onReset={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show details' }))
+    expect(await screen.findByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
+    expect(screen.getByTestId('preparation-view')).toHaveAttribute('tabindex', '-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Console view' }))
+    await waitFor(() => expect(screen.getByRole('main')).toBe(screen.getByTestId('console-view')))
+    expect(screen.getAllByRole('main')).toHaveLength(1)
   })
 
   it('keeps Console usable while the catalog has not loaded', async () => {
@@ -122,6 +134,7 @@ describe('Console first preparation', () => {
     expect(screen.queryByTestId('verdict-banner')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
     expect(await screen.findByTestId('agent-evidence-main')).toBeInTheDocument()
+    expect(screen.getByRole('main', { name: 'Agent and evidence' })).toBe(screen.getByTestId('preparation-view'))
     expect(screen.getByTestId('agent-column')).toBe(agentNode)
     expect(screen.getByTestId('composer-input')).toHaveValue('Unknown issuer')
     expect(screen.getByTestId('turn-answer-text')).toHaveTextContent(/sign-in completed/i)
